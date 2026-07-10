@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LOCAL_PROPERTIES="$ROOT_DIR/local.properties"
@@ -8,7 +9,9 @@ KEYSTORE_FILE="$KEYSTORE_DIR/imax-release.jks"
 KEY_ALIAS="${IMAX_RELEASE_KEY_ALIAS:-imax-player-release}"
 
 mkdir -p "$KEYSTORE_DIR"
+chmod 700 "$KEYSTORE_DIR"
 touch "$LOCAL_PROPERTIES"
+chmod 600 "$LOCAL_PROPERTIES"
 
 upsert_property() {
   local key="$1"
@@ -27,6 +30,7 @@ upsert_property() {
   fi
 
   mv "$tmp" "$LOCAL_PROPERTIES"
+  chmod 600 "$LOCAL_PROPERTIES"
 }
 
 if [[ -f "$KEYSTORE_FILE" ]]; then
@@ -50,6 +54,8 @@ else
   upsert_property "IMAX_RELEASE_STORE_PASSWORD" "$STORE_PASSWORD"
   upsert_property "IMAX_RELEASE_KEY_PASSWORD" "$KEY_PASSWORD"
 fi
+
+chmod 600 "$KEYSTORE_FILE"
 
 upsert_property "IMAX_RELEASE_STORE_FILE" "keystores/imax-release.jks"
 upsert_property "IMAX_RELEASE_KEY_ALIAS" "$KEY_ALIAS"

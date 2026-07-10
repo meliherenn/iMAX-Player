@@ -1,10 +1,13 @@
 package com.imax.player.data.repository
 
 import android.content.Context
+import androidx.room.withTransaction
 import com.imax.player.core.common.SensitiveLog
 import com.imax.player.core.common.rethrowIfCancellation
 import com.imax.player.core.database.EpgDao
 import com.imax.player.core.database.EpgProgramEntity
+import com.imax.player.core.database.ImaxDatabase
+import com.imax.player.core.database.PlaylistDao
 import com.imax.player.core.model.Channel
 import com.imax.player.core.worker.EpgSyncWorker
 import com.imax.player.data.parser.EpgProgram
@@ -25,7 +28,9 @@ import javax.inject.Singleton
 
 @Singleton
 class EpgRepository @Inject constructor(
+    private val database: ImaxDatabase,
     private val epgDao: EpgDao,
+    private val playlistDao: PlaylistDao,
     private val xmltvParser: XmltvParser,
     private val okHttpClient: OkHttpClient,
     @ApplicationContext private val context: Context
@@ -98,7 +103,11 @@ class EpgRepository @Inject constructor(
      * Fetch and parse XMLTV from [url], insert into DB.
      * Called manually or from [EpgSyncWorker].
      */
-    suspend fun fetchAndSave(url: String, channelIdMap: Map<String, String>? = null): Result<Int> =
+    suspend fun fetchAndSave(
+        url: String,
+        channelIdMap: Map<String, String>? = null,
+        expectedActivePlaylistId: Long? = null
+    ): Result<Int> =
         withContext(Dispatchers.IO) {
             try {
                 Timber.d("EpgRepository: fetching %s", SensitiveLog.redactUrl(url))
@@ -117,12 +126,13 @@ class EpgRepository @Inject constructor(
                         channelIdMap
                     )
                 }
-                if (programs.isNotEmpty()) {
-                    epgDao.deleteOld(System.currentTimeMillis() - EPG_HISTORY_RETENTION_MS)
-                    programs.chunked(500).forEach { epgDao.insertAll(it) }
+                val savedCount = persistPrograms(programs, expectedActivePlaylistId)
+                if (programs.isNotEmpty() && savedCount == 0 && expectedActivePlaylistId != null) {
+                    Timber.d("EpgRepository: active playlist changed before EPG persistence")
+                } else {
+                    Timber.d("EpgRepository: saved $savedCount programs")
                 }
-                Timber.d("EpgRepository: saved ${programs.size} programs")
-                Result.success(programs.size)
+                Result.success(savedCount)
             } catch (e: Exception) {
                 e.rethrowIfCancellation()
                 Timber.e("EpgRepository fetch failed: %s", e.javaClass.simpleName)
@@ -130,20 +140,44 @@ class EpgRepository @Inject constructor(
             }
         }
 
-    suspend fun savePrograms(programs: List<EpgProgramEntity>): Int =
+    suspend fun savePrograms(
+        programs: List<EpgProgramEntity>,
+        expectedActivePlaylistId: Long? = null
+    ): Int =
         withContext(Dispatchers.IO) {
-            if (programs.isEmpty()) return@withContext 0
+            val savedCount = persistPrograms(programs, expectedActivePlaylistId)
+            Timber.d("EpgRepository: saved $savedCount Xtream EPG programs")
+            savedCount
+        }
+
+    /**
+     * EPG rows are global, so persistence must be serialized with playlist activation. Checking
+     * the expected active owner inside the same Room transaction prevents an in-flight source
+     * from writing channel mappings after the user switches playlists.
+     */
+    private suspend fun persistPrograms(
+        programs: List<EpgProgramEntity>,
+        expectedActivePlaylistId: Long?
+    ): Int {
+        if (programs.isEmpty()) return 0
+        return database.withTransaction {
+            if (
+                expectedActivePlaylistId != null &&
+                playlistDao.getActive()?.id != expectedActivePlaylistId
+            ) {
+                return@withTransaction 0
+            }
             epgDao.deleteOld(System.currentTimeMillis() - EPG_HISTORY_RETENTION_MS)
             programs.chunked(500).forEach { epgDao.insertAll(it) }
-            Timber.d("EpgRepository: saved ${programs.size} Xtream EPG programs")
             programs.size
         }
+    }
 
     /**
      * Schedule daily background EPG sync via WorkManager.
      */
-    fun scheduleDailySync(epgUrl: String) {
-        EpgSyncWorker.enqueue(context, epgUrl)
+    fun scheduleDailySync(epgUrl: String, ownerPlaylistId: Long) {
+        EpgSyncWorker.enqueue(context, epgUrl, ownerPlaylistId)
     }
 
     fun cancelScheduledSync(epgUrl: String) {

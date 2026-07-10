@@ -39,6 +39,7 @@ jobs:
           :app:assembleDebug
           :app:testDebugUnitTest
           :app:lintDebug
+          :app:lintRelease
           --stacktrace
 
       # Compile the R8/minify/resource-shrink release pipeline so proguard-rules
@@ -52,7 +53,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: lint-report
-          path: app/build/reports/lint-results-debug.*
+          path: |
+            app/build/reports/lint-results-debug.*
+            app/build/reports/lint-results-release.*
           if-no-files-found: ignore
 
       - name: Upload unit test report

@@ -45,7 +45,8 @@ class XmltvParser @Inject constructor() {
                 parseInternal(inputStream, channelIdMap)
             } catch (e: Exception) {
                 e.rethrowIfCancellation()
-                Timber.e(e, "XMLTV parse failed")
+                // Provider XML can be embedded in parser exception messages.
+                Timber.e("XMLTV parse failed: %s", e.javaClass.simpleName)
                 emptyList()
             }
             try { inputStream.close() } catch (_: Exception) {}

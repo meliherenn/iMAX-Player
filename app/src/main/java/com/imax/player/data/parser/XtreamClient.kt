@@ -14,6 +14,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
+import retrofit2.HttpException
 import timber.log.Timber
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -89,41 +90,48 @@ class XtreamClient @Inject constructor(
         val movies = mutableListOf<MovieEntity>()
         val series = mutableListOf<SeriesEntity>()
         val categories = mutableListOf<CategoryEntity>()
+        val loadedSections = mutableSetOf(XtreamContentSection.LIVE)
 
-        try {
-            val liveCategories = api.getLiveCategories(url, username, password)
-            categories.addAll(liveCategories.map {
-                CategoryEntity(
-                    playlistId = playlistId,
-                    categoryId = it.categoryId.toIntOrNull() ?: 0,
-                    name = it.categoryName,
-                    contentType = ContentType.LIVE.name,
-                    parentId = it.parentId
-                )
-            })
+        // Live TV is the required Xtream surface. VOD and series are optional: a number of
+        // live-only panels explicitly reject those actions. Only known "unsupported action"
+        // HTTP responses are treated as absent; transport and server failures still abort the
+        // refresh so a transient error cannot replace a persisted catalog with a partial one.
+        val liveCategories = api.getLiveCategories(url, username, password)
+        categories.addAll(liveCategories.map {
+            CategoryEntity(
+                playlistId = playlistId,
+                categoryId = it.categoryId.toIntOrNull() ?: 0,
+                name = it.categoryName,
+                contentType = ContentType.LIVE.name,
+                parentId = it.parentId
+            )
+        })
 
-            val liveStreams = api.getLiveStreams(url, username, password)
-            channels.addAll(liveStreams.mapIndexed { index, stream ->
-                val categoryName = liveCategories.find { it.categoryId == stream.categoryId }?.categoryName ?: ""
-                ChannelEntity(
-                    playlistId = playlistId,
-                    streamId = stream.streamId,
-                    name = stream.name,
-                    logoUrl = normalizeRemoteArtworkUrl(serverUrl, stream.streamIcon),
-                    groupTitle = categoryName,
-                    streamUrl = buildStreamUrl(serverUrl, "live", username, password, stream.streamId.toString(), "m3u8"),
-                    epgChannelId = stream.epgChannelId ?: "",
-                    catchupSource = if (stream.tvArchive > 0) "xtream" else "",
-                    sortOrder = index
-                )
-            })
-        } catch (e: Exception) {
-            e.rethrowIfCancellation()
-            logRequestFailure("Live stream loading", e)
+        val liveStreams = api.getLiveStreams(url, username, password)
+        channels.addAll(liveStreams.mapIndexed { index, stream ->
+            val categoryName = liveCategories.find { it.categoryId == stream.categoryId }?.categoryName ?: ""
+            ChannelEntity(
+                playlistId = playlistId,
+                streamId = stream.streamId,
+                name = stream.name,
+                logoUrl = normalizeRemoteArtworkUrl(serverUrl, stream.streamIcon),
+                groupTitle = categoryName,
+                streamUrl = buildStreamUrl(serverUrl, "live", username, password, stream.streamId.toString(), "m3u8"),
+                epgChannelId = stream.epgChannelId ?: "",
+                catchupSource = if (stream.tvArchive > 0) "xtream" else "",
+                sortOrder = index
+            )
+        })
+
+        val vodCategories = loadOptionalCatalogSection("VOD categories") {
+            api.getVodCategories(url, username, password)
         }
-
-        try {
-            val vodCategories = api.getVodCategories(url, username, password)
+        val vodStreams = vodCategories?.let {
+            loadOptionalCatalogSection("VOD streams") {
+                api.getVodStreams(url, username, password)
+            }
+        }
+        if (vodCategories != null && vodStreams != null) {
             categories.addAll(vodCategories.map {
                 CategoryEntity(
                     playlistId = playlistId,
@@ -133,8 +141,6 @@ class XtreamClient @Inject constructor(
                     parentId = it.parentId
                 )
             })
-
-            val vodStreams = api.getVodStreams(url, username, password)
             movies.addAll(vodStreams.mapIndexed { index, stream ->
                 val categoryName = vodCategories.find { it.categoryId == stream.categoryId }?.categoryName ?: ""
                 MovieEntity(
@@ -165,13 +171,18 @@ class XtreamClient @Inject constructor(
                     sourceOrder = index
                 )
             })
-        } catch (e: Exception) {
-            e.rethrowIfCancellation()
-            logRequestFailure("VOD loading", e)
+            loadedSections += XtreamContentSection.MOVIES
         }
 
-        try {
-            val seriesCategories = api.getSeriesCategories(url, username, password)
+        val seriesCategories = loadOptionalCatalogSection("Series categories") {
+            api.getSeriesCategories(url, username, password)
+        }
+        val seriesStreams = seriesCategories?.let {
+            loadOptionalCatalogSection("Series streams") {
+                api.getSeriesStreams(url, username, password)
+            }
+        }
+        if (seriesCategories != null && seriesStreams != null) {
             categories.addAll(seriesCategories.map {
                 CategoryEntity(
                     playlistId = playlistId,
@@ -181,8 +192,6 @@ class XtreamClient @Inject constructor(
                     parentId = it.parentId
                 )
             })
-
-            val seriesStreams = api.getSeriesStreams(url, username, password)
             series.addAll(seriesStreams.mapIndexed { index, stream ->
                 val categoryName = seriesCategories.find { it.categoryId == stream.categoryId }?.categoryName ?: ""
                 SeriesEntity(
@@ -204,17 +213,30 @@ class XtreamClient @Inject constructor(
                     sourceOrder = index
                 )
             })
-        } catch (e: Exception) {
-            e.rethrowIfCancellation()
-            logRequestFailure("Series loading", e)
+            loadedSections += XtreamContentSection.SERIES
         }
 
         return XtreamContentResult(
             channels = channels,
             movies = movies,
             series = series,
-            categories = categories
+            categories = categories,
+            loadedSections = loadedSections
         )
+    }
+
+    private suspend fun <T> loadOptionalCatalogSection(
+        operation: String,
+        request: suspend () -> T
+    ): T? = try {
+        request()
+    } catch (error: HttpException) {
+        if (error.code() in OPTIONAL_CATALOG_UNSUPPORTED_HTTP_CODES) {
+            Timber.i("Xtream %s is unavailable (HTTP %d)", operation, error.code())
+            null
+        } else {
+            throw error
+        }
     }
 
     suspend fun loadSeriesEpisodes(
@@ -450,13 +472,28 @@ class XtreamClient @Inject constructor(
         // Retrofit exceptions may retain a request URL containing Xtream credentials.
         Timber.w("%s failed: %s", operation, error.javaClass.simpleName)
     }
+
+    private companion object {
+        // These codes are commonly returned by live-only panels for an unknown Xtream action.
+        // Do not include auth, rate-limit, or 5xx failures: those need to preserve the snapshot
+        // and surface a refresh error to the caller.
+        val OPTIONAL_CATALOG_UNSUPPORTED_HTTP_CODES = setOf(400, 404, 405, 501)
+    }
+}
+
+enum class XtreamContentSection {
+    LIVE,
+    MOVIES,
+    SERIES
 }
 
 data class XtreamContentResult(
     val channels: List<ChannelEntity>,
     val movies: List<MovieEntity>,
     val series: List<SeriesEntity>,
-    val categories: List<CategoryEntity>
+    val categories: List<CategoryEntity>,
+    /** Sections that were fetched successfully and may replace their persisted snapshot. */
+    val loadedSections: Set<XtreamContentSection> = XtreamContentSection.entries.toSet()
 )
 
 data class XtreamVodMetadata(

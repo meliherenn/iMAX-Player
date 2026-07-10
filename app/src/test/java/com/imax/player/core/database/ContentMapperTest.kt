@@ -41,4 +41,23 @@ class ContentMapperTest {
         assertThat(restored.addedAt).isEqualTo(5678L)
         assertThat(restored.sourceOrder).isEqualTo(3)
     }
+
+    @Test
+    fun `legacy and malformed content types do not crash Flow mappers`() {
+        val legacyCategory = CategoryEntity(
+            playlistId = 1L,
+            categoryId = 1,
+            name = "Legacy VOD",
+            contentType = "vod"
+        )
+        val malformedHistory = WatchHistoryEntity(
+            contentId = 9L,
+            contentType = "future_type",
+            title = "Synthetic",
+            streamUrl = "https://stream.example.test/item"
+        )
+
+        assertThat(legacyCategory.toModel().contentType).isEqualTo(com.imax.player.core.model.ContentType.MOVIE)
+        assertThat(malformedHistory.toModel().contentType).isEqualTo(com.imax.player.core.model.ContentType.LIVE)
+    }
 }

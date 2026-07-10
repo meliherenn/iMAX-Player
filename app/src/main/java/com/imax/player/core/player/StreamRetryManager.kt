@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import com.imax.player.R
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -87,20 +88,9 @@ class StreamRetryManager @Inject constructor(
         }
     }
 
-    /**
-     * Build a user-friendly Turkish message for the given error.
-     */
+    /** Build a locale-aware retry message for the given error. */
     fun buildUserMessage(errorType: StreamErrorType, attempt: Int, maxAttempts: Int): String {
-        return when (errorType) {
-            StreamErrorType.NO_INTERNET ->
-                "İnternet bağlantınızı kontrol edin ($attempt/$maxAttempts)"
-            StreamErrorType.STREAM_OFFLINE ->
-                "Yayın şu an kapalı, yeniden deneniyor... ($attempt/$maxAttempts)"
-            StreamErrorType.PLAYBACK_ERROR ->
-                "Oynatma hatası, farklı format deneniyor... ($attempt/$maxAttempts)"
-            StreamErrorType.UNKNOWN ->
-                "Bağlantı hatası, yeniden deneniyor... ($attempt/$maxAttempts)"
-        }
+        return context.getString(retryAttemptMessageRes(errorType), attempt, maxAttempts)
     }
 
     /**
@@ -146,7 +136,7 @@ class StreamRetryManager @Inject constructor(
                 // If still no internet, wait for connectivity
                 if (!isNetworkAvailable) {
                     _state.value = _state.value.copy(
-                        userMessage = "İnternet bağlantısı bekleniyor...",
+                        userMessage = context.getString(R.string.retry_waiting_for_network),
                         nextRetryInSeconds = 0
                     )
                     waitForNetwork()
@@ -168,11 +158,7 @@ class StreamRetryManager @Inject constructor(
                 attempt = maxAttempts,
                 maxAttempts = maxAttempts,
                 errorType = errorType,
-                userMessage = when (errorType) {
-                    StreamErrorType.NO_INTERNET -> "İnternet bağlantısı yok. Lütfen ağ ayarlarınızı kontrol edin."
-                    StreamErrorType.STREAM_OFFLINE -> "Yayın şu an erişilemiyor. Lütfen daha sonra tekrar deneyin."
-                    else -> "Bu içerik oynatılamıyor. Farklı bir kanal seçin."
-                }
+                userMessage = context.getString(retryExhaustedMessageRes(errorType))
             )
             onExhausted(errorType)
         }
@@ -240,4 +226,18 @@ class StreamRetryManager @Inject constructor(
         scope.cancel()
         unregisterConnectivityCallback()
     }
+}
+
+internal fun retryAttemptMessageRes(errorType: StreamErrorType): Int = when (errorType) {
+    StreamErrorType.NO_INTERNET -> R.string.retry_no_internet_attempt
+    StreamErrorType.STREAM_OFFLINE -> R.string.retry_stream_offline_attempt
+    StreamErrorType.PLAYBACK_ERROR -> R.string.retry_playback_error_attempt
+    StreamErrorType.UNKNOWN -> R.string.retry_unknown_attempt
+}
+
+internal fun retryExhaustedMessageRes(errorType: StreamErrorType): Int = when (errorType) {
+    StreamErrorType.NO_INTERNET -> R.string.retry_no_internet_exhausted
+    StreamErrorType.STREAM_OFFLINE -> R.string.retry_stream_offline_exhausted
+    StreamErrorType.PLAYBACK_ERROR,
+    StreamErrorType.UNKNOWN -> R.string.retry_playback_error_exhausted
 }

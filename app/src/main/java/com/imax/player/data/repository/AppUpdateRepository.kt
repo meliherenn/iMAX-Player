@@ -2,13 +2,20 @@ package com.imax.player.data.repository
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.imax.player.BuildConfig
+import com.imax.player.core.common.limitedTo
 import com.imax.player.core.update.AppUpdateCheckResult
 import com.imax.player.core.update.AppUpdateInfo
 import com.imax.player.core.update.AppUpdateManifest
+import com.imax.player.core.update.isTrustedUpdateSigner
+import com.imax.player.core.update.isTrustedUpdateUrl
+import com.imax.player.core.update.resolveTrustedUpdateRedirect
 import com.imax.player.core.update.toAvailableUpdate
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -17,6 +24,7 @@ import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import timber.log.Timber
 import java.io.File
 import java.security.MessageDigest
@@ -35,6 +43,14 @@ class AppUpdateRepository @Inject constructor(
         isLenient = true
         explicitNulls = false
     }
+    // Redirects are followed manually below so an HTTPS update source cannot downgrade to
+    // cleartext through the globally cleartext-compatible IPTV client configuration.
+    private val updateHttpClient by lazy {
+        okHttpClient.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
 
     suspend fun checkForUpdate(): AppUpdateCheckResult = withContext(Dispatchers.IO) {
         if (!BuildConfig.SELF_HOSTED_UPDATES_ENABLED) {
@@ -43,24 +59,28 @@ class AppUpdateRepository @Inject constructor(
         val manifestUrl = BuildConfig.UPDATE_MANIFEST_URL.trim()
         if (manifestUrl.isBlank()) return@withContext AppUpdateCheckResult.Disabled
         val parsedManifestUrl = manifestUrl.toHttpUrlOrNull()
-            ?.takeIf { it.isHttps }
+            ?.takeIf { it.isTrustedUpdateUrl() }
             ?: throw IllegalStateException("Update manifest URL must use HTTPS")
 
-        val request = Request.Builder()
-            .url(parsedManifestUrl)
-            .header("Cache-Control", "no-cache")
-            .build()
-
-        okHttpClient.newCall(request).execute().use { response ->
+        executeSecureGet(parsedManifestUrl, cacheControl = "no-cache").use { response ->
             if (!response.isSuccessful) {
                 throw IllegalStateException("Update check failed: HTTP ${response.code}")
             }
 
-            val body = response.body?.string().orEmpty()
-            val manifest = json.decodeFromString<AppUpdateManifest>(body)
+            val body = response.body ?: throw IllegalStateException("Update manifest is empty")
+            if (body.contentLength() > MAX_MANIFEST_BYTES) {
+                throw IllegalStateException("Update manifest is larger than the allowed limit")
+            }
+            val manifestPayload = body.byteStream()
+                .limitedTo(MAX_MANIFEST_BYTES)
+                .readBytes()
+                .toString(Charsets.UTF_8)
+            val manifest = json.decodeFromString<AppUpdateManifest>(manifestPayload)
             val update = manifest.toAvailableUpdate(
                 currentVersionCode = BuildConfig.VERSION_CODE,
-                resolvedApkUrl = resolveApkUrl(parsedManifestUrl.toString(), manifest.apkUrl)
+                // A manifest may have followed an allowed HTTPS redirect; relative APK links
+                // must resolve against that final location rather than the original URL.
+                resolvedApkUrl = resolveApkUrl(response.request.url.toString(), manifest.apkUrl)
             )
 
             if (update == null) AppUpdateCheckResult.NotAvailable else AppUpdateCheckResult.Available(update)
@@ -71,14 +91,16 @@ class AppUpdateRepository @Inject constructor(
         update: AppUpdateInfo,
         onProgress: (Int) -> Unit
     ): File = withContext(Dispatchers.IO) {
-        val request = Request.Builder().url(update.apkUrl).build()
+        val apkUrl = update.apkUrl.toHttpUrlOrNull()
+            ?.takeIf { it.isTrustedUpdateUrl() }
+            ?: throw IllegalStateException("Update APK URL must use HTTPS")
         val outputDir = File(context.cacheDir, "shared/updates").apply { mkdirs() }
         val outputFile = File(outputDir, "imax-player-${update.versionCode}.apk")
         val tempFile = File(outputDir, "${outputFile.name}.download")
         val digest = MessageDigest.getInstance("SHA-256")
 
         try {
-            okHttpClient.newCall(request).execute().use { response ->
+            executeSecureGet(apkUrl).use { response ->
                 if (!response.isSuccessful) {
                     throw IllegalStateException("APK download failed: HTTP ${response.code}")
                 }
@@ -109,21 +131,24 @@ class AppUpdateRepository @Inject constructor(
                     }
                 }
             }
+
+            val actualSha256 = digest.digest().toHex()
+            val expectedSha256 = update.sha256.normalizedSha256()
+            if (expectedSha256.length != 64 || actualSha256 != expectedSha256) {
+                throw IllegalStateException("Downloaded APK checksum did not match")
+            }
+
+            if (outputFile.exists() && !outputFile.delete()) {
+                throw IllegalStateException("Previous APK update could not be replaced")
+            }
+            if (!tempFile.renameTo(outputFile)) {
+                throw IllegalStateException("Downloaded APK could not be saved")
+            }
+            verifyDownloadedApk(outputFile, update.versionCode)
         } catch (error: Exception) {
             tempFile.delete()
+            outputFile.delete()
             throw error
-        }
-
-        val actualSha256 = digest.digest().toHex()
-        val expectedSha256 = update.sha256.normalizedSha256()
-        if (expectedSha256.length != 64 || actualSha256 != expectedSha256) {
-            tempFile.delete()
-            throw IllegalStateException("Downloaded APK checksum did not match")
-        }
-
-        if (outputFile.exists()) outputFile.delete()
-        if (!tempFile.renameTo(outputFile)) {
-            throw IllegalStateException("Downloaded APK could not be saved")
         }
 
         onProgress(100)
@@ -161,6 +186,101 @@ class AppUpdateRepository @Inject constructor(
         }.getOrNull() ?: apkUrl
     }
 
+    /**
+     * Follows only a small chain of explicit HTTPS redirects. OkHttp's default redirect policy
+     * would permit an HTTPS request to downgrade through an HTTP Location because the shared
+     * client supports user-supplied cleartext IPTV endpoints.
+     */
+    private fun executeSecureGet(initialUrl: okhttp3.HttpUrl, cacheControl: String? = null): Response {
+        var currentUrl = initialUrl
+        repeat(MAX_UPDATE_REDIRECTS + 1) { redirectCount ->
+            val request = Request.Builder()
+                .url(currentUrl)
+                .get()
+                .apply {
+                    cacheControl?.let { header("Cache-Control", it) }
+                }
+                .build()
+            val response = updateHttpClient.newCall(request).execute()
+            if (!response.isRedirect) return response
+
+            val redirectUrl = resolveTrustedUpdateRedirect(currentUrl, response.header("Location"))
+            response.close()
+            if (redirectUrl == null) {
+                throw IllegalStateException("Update redirect must use HTTPS without URL credentials")
+            }
+            if (redirectCount == MAX_UPDATE_REDIRECTS) {
+                throw IllegalStateException("Update redirect limit exceeded")
+            }
+            currentUrl = redirectUrl
+        }
+        error("Unreachable")
+    }
+
+    private fun verifyDownloadedApk(apkFile: File, expectedVersionCode: Int) {
+        val packageManager = context.packageManager
+        val flags = packageSigningFlags()
+        val archiveInfo = packageManager.getPackageArchiveInfo(apkFile.absolutePath, flags)
+            ?: throw IllegalStateException("Downloaded file is not a valid APK")
+        check(archiveInfo.packageName == context.packageName) {
+            "Downloaded APK package does not match this app"
+        }
+        check(archiveInfo.versionCodeCompat() == expectedVersionCode.toLong()) {
+            "Downloaded APK version does not match the update manifest"
+        }
+
+        val installedInfo = packageManager.getPackageInfo(context.packageName, flags)
+        check(
+            isTrustedUpdateSigner(
+                installedCurrentSigners = installedInfo.currentSignerDigests(),
+                archiveCurrentSigners = archiveInfo.currentSignerDigests(),
+                archiveSignerLineage = archiveInfo.signerLineageDigests()
+            )
+        ) {
+            "Downloaded APK signer does not match this app"
+        }
+    }
+
+    private fun packageSigningFlags(): Int = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        PackageManager.GET_SIGNING_CERTIFICATES
+    } else {
+        @Suppress("DEPRECATION")
+        PackageManager.GET_SIGNATURES
+    }
+
+    private fun PackageInfo.currentSignerDigests(): Set<String> = signingCertificates(
+        includeHistory = false
+    )
+
+    private fun PackageInfo.signerLineageDigests(): Set<String> = signingCertificates(
+        includeHistory = true
+    )
+
+    private fun PackageInfo.signingCertificates(includeHistory: Boolean): Set<String> {
+        val certificates = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            signingInfo?.let { signingInfo ->
+                if (includeHistory && signingInfo.hasPastSigningCertificates()) {
+                    signingInfo.signingCertificateHistory
+                } else {
+                    signingInfo.apkContentsSigners
+                }
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            signatures
+        }
+        return certificates.orEmpty()
+            .map { certificate -> MessageDigest.getInstance("SHA-256").digest(certificate.toByteArray()).toHex() }
+            .toSet()
+    }
+
+    private fun PackageInfo.versionCodeCompat(): Long = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        longVersionCode
+    } else {
+        @Suppress("DEPRECATION")
+        versionCode.toLong()
+    }
+
     private fun ByteArray.toHex(): String =
         joinToString(separator = "") { byte -> "%02x".format(byte) }
 
@@ -171,6 +291,8 @@ class AppUpdateRepository @Inject constructor(
 
     private companion object {
         const val APK_MIME_TYPE = "application/vnd.android.package-archive"
+        const val MAX_MANIFEST_BYTES = 256L * 1024L
         const val MAX_APK_BYTES = 500L * 1024L * 1024L
+        const val MAX_UPDATE_REDIRECTS = 5
     }
 }

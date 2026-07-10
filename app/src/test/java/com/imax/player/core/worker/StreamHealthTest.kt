@@ -35,4 +35,27 @@ class StreamHealthTest {
             assertThat(classifyStreamHealth(code)).isEqualTo(StreamHealth.UNKNOWN)
         }
     }
+
+    @Test
+    fun `per run probe cap stays within a practical worker budget`() {
+        assertThat(StreamHealthCheckWorker.MAX_CHANNELS_PER_RUN).isAtMost(500)
+    }
+
+    @Test
+    fun `large playlists continue from the next unchecked offset`() {
+        assertThat(
+            nextStreamHealthOffset(
+                startOffset = 0,
+                checkedChannels = StreamHealthCheckWorker.MAX_CHANNELS_PER_RUN,
+                totalChannels = 1_200
+            )
+        ).isEqualTo(StreamHealthCheckWorker.MAX_CHANNELS_PER_RUN)
+        assertThat(
+            nextStreamHealthOffset(
+                startOffset = 1_000,
+                checkedChannels = 200,
+                totalChannels = 1_200
+            )
+        ).isNull()
+    }
 }

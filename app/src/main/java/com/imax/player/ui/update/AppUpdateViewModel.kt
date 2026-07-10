@@ -68,7 +68,7 @@ class AppUpdateViewModel @Inject constructor(
                     }
                 }
             } catch (e: Exception) {
-                Timber.w(e, "App update check failed")
+                Timber.w("App update check failed: %s", e.javaClass.simpleName)
                 _state.update { it.copy(isChecking = false) }
             }
         }
@@ -102,11 +102,13 @@ class AppUpdateViewModel @Inject constructor(
                 _state.update { it.copy(isDownloading = false, downloadProgress = 100) }
                 requestInstall(apkFile)
             } catch (e: Exception) {
-                Timber.e(e, "App update download failed")
+                // Download/verification errors can retain the update URL. Show a generic
+                // recoverable message instead of exposing a source or signing detail.
+                Timber.e("App update download failed: %s", e.javaClass.simpleName)
                 _state.update {
                     it.copy(
                         isDownloading = false,
-                        errorMessage = e.localizedMessage ?: "Update failed"
+                        errorMessage = "Update failed"
                     )
                 }
             }

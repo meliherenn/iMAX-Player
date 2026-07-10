@@ -46,9 +46,15 @@ object NetworkModule {
     @Provides
     @Singleton
     fun provideXtreamApi(client: OkHttpClient): XtreamApi {
+        // The shared client also serves potentially large XMLTV/APK downloads. Bound only the
+        // Xtream catalog requests so an unresponsive provider cannot leave a playlist refresh
+        // pending indefinitely without cutting off legitimate long-lived downloads elsewhere.
+        val xtreamClient = client.newBuilder()
+            .callTimeout(2, TimeUnit.MINUTES)
+            .build()
         return Retrofit.Builder()
             .baseUrl("http://localhost/")
-            .client(client)
+            .client(xtreamClient)
             .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
             .build()
             .create(XtreamApi::class.java)

@@ -153,7 +153,11 @@ class PlayerViewModel @Inject constructor(
         viewModelScope.launch {
             while (true) {
                 delay(15_000)
-                saveProgressInternal()
+                // Progress is also persisted on pause/stop/lifecycle events. Avoid waking the
+                // database every fifteen seconds while the player is idle, buffering, or paused.
+                if (state.value.playbackState == PlaybackState.PLAYING) {
+                    saveProgressInternal()
+                }
             }
         }
 
@@ -269,7 +273,9 @@ class PlayerViewModel @Inject constructor(
     }
 
     private fun handlePlaybackError(errorMessage: String?) {
-        Timber.w("Playback error handled: $errorMessage")
+        // Engine error text can embed a stream URL or request headers; the state remains
+        // available to the UI, but debug logging must not expose it.
+        Timber.w("Playback error handled")
         // Engine selection is explicit; playback recovery is handled by the
         // currently active engine plus retryManager when enabled.
     }
@@ -839,7 +845,7 @@ class PlayerViewModel @Inject constructor(
                     Timber.w("LivePlayback candidate failed: %s", SensitiveLog.redactUrl(candidate))
 
                     if (isUnavailableHttpStatus(state.value.errorMessage)) {
-                        Timber.w("LivePlayback HTTP unavailable, skipping candidate: ${state.value.errorMessage}")
+                        Timber.w("LivePlayback HTTP unavailable, skipping candidate")
                         resetPlaybackAttempt()
                         break
                     }
@@ -1160,7 +1166,7 @@ class PlayerViewModel @Inject constructor(
 
         val confirmedState = reachedCandidateState ?: return false
         if (confirmedState.playbackState == PlaybackState.ERROR) {
-            Timber.w("LivePlayback failed with player error before confirmation: %s", confirmedState.errorMessage)
+            Timber.w("LivePlayback failed with player error before confirmation")
             return false
         }
 

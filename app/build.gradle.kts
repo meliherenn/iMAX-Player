@@ -71,12 +71,26 @@ val releaseKeyPassword = providers.gradleProperty("IMAX_RELEASE_KEY_PASSWORD").o
     ?: System.getenv("IMAX_RELEASE_KEY_PASSWORD")
     ?: localProperties.getProperty("IMAX_RELEASE_KEY_PASSWORD")
 
-val hasReleaseSigning = listOf(
-    releaseStoreFile,
-    releaseStorePassword,
-    releaseKeyAlias,
-    releaseKeyPassword
-).all { !it.isNullOrBlank() }
+val releaseSigningProperties = listOf(
+    "IMAX_RELEASE_STORE_FILE" to releaseStoreFile,
+    "IMAX_RELEASE_STORE_PASSWORD" to releaseStorePassword,
+    "IMAX_RELEASE_KEY_ALIAS" to releaseKeyAlias,
+    "IMAX_RELEASE_KEY_PASSWORD" to releaseKeyPassword
+)
+val configuredReleaseSigningProperties = releaseSigningProperties.filter { (_, value) ->
+    !value.isNullOrBlank()
+}
+if (
+    configuredReleaseSigningProperties.isNotEmpty() &&
+    configuredReleaseSigningProperties.size != releaseSigningProperties.size
+) {
+    error(
+        "Release signing is partially configured. Set all of " +
+            releaseSigningProperties.joinToString { (name) -> name } +
+            ", or remove all of them."
+    )
+}
+val hasReleaseSigning = configuredReleaseSigningProperties.size == releaseSigningProperties.size
 
 android {
     namespace = "com.imax.player"
@@ -173,8 +187,24 @@ android {
         create("selfHostedRelease") {
             initWith(getByName("release"))
             matchingFallbacks += listOf("release")
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             buildConfigField("boolean", "SELF_HOSTED_UPDATES_ENABLED", "true")
             buildConfigField("String", "UPDATE_MANIFEST_URL", buildConfigString(updateManifestUrl))
+        }
+    }
+}
+
+// Play-oriented release tasks may intentionally build unsigned in CI, but direct-distribution
+// artifacts must never be produced or published without a signing identity.
+tasks.configureEach {
+    if (name.contains("SelfHostedRelease", ignoreCase = true)) {
+        doFirst {
+            check(hasReleaseSigning) {
+                "selfHostedRelease requires release signing. Configure " +
+                    releaseSigningProperties.joinToString { (propertyName) -> propertyName } + "."
+            }
         }
     }
 }

@@ -145,9 +145,9 @@ class ConnectedSetupRepository @Inject constructor(
         val id = playlistRepository.savePlaylist(playlist)
         settingsDataStore.updateOpenLastPlaylist(draft.rememberOnStart)
         settingsDataStore.updateEpgAutoSync(draft.epgAutoSync)
-        if (playlist.epgUrl.isNotBlank()) {
-            settingsDataStore.updateEpgUrl(playlist.epgUrl)
-        }
+        // EPG source ownership is app-global and follows the active playlist. The onboarding
+        // flow saves a connected playlist before activating it, so defer this assignment to
+        // PlaylistRepository after activation rather than replacing another playlist's source.
         playlist.copy(id = id)
     }
 

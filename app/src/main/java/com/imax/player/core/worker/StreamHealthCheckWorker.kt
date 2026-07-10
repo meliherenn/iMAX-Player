@@ -12,6 +12,7 @@ import dagger.assisted.AssistedInject
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import timber.log.Timber
@@ -37,6 +38,17 @@ internal fun classifyStreamHealth(code: Int): StreamHealth = when {
     code == 401 || code == 403 || code == 405 || code == 429 -> StreamHealth.ALIVE
     code == 404 || code == 410 -> StreamHealth.DEAD
     else -> StreamHealth.UNKNOWN
+}
+
+/** Returns the next page offset when a bounded health-check run has more work to do. */
+internal fun nextStreamHealthOffset(
+    startOffset: Int,
+    checkedChannels: Int,
+    totalChannels: Int
+): Int? {
+    if (startOffset < 0 || checkedChannels <= 0 || totalChannels <= 0) return null
+    val nextOffset = (startOffset + checkedChannels).coerceAtMost(totalChannels)
+    return nextOffset.takeIf { it < totalChannels }
 }
 
 /**
@@ -69,16 +81,23 @@ class StreamHealthCheckWorker @AssistedInject constructor(
     override suspend fun doWork(): Result {
         val playlistId = inputData.getLong(KEY_PLAYLIST_ID, -1L)
         if (playlistId < 0) return Result.success()
+        val startOffset = inputData.getInt(KEY_START_OFFSET, 0).coerceAtLeast(0)
 
         return try {
             val totalChannels = channelDao.countByPlaylist(playlistId)
-            Timber.d("StreamHealthCheckWorker: checking up to %d of %d channels for playlist %d", MAX_CHANNELS_PER_RUN, totalChannels, playlistId)
+            Timber.d(
+                "StreamHealthCheckWorker: checking up to %d of %d channels for playlist %d from offset %d",
+                MAX_CHANNELS_PER_RUN,
+                totalChannels,
+                playlistId,
+                startOffset
+            )
 
             var deadCount = 0
             var aliveCount = 0
             var unknownCount = 0
             var checkedChannels = 0
-            var offset = 0
+            var offset = startOffset
             var capped = false
 
             while (offset < totalChannels && !capped) {
@@ -88,7 +107,7 @@ class StreamHealthCheckWorker @AssistedInject constructor(
                 for (batch in page.chunked(BATCH_SIZE)) {
                     val results = coroutineScope {
                         batch.map { channel ->
-                            async { channel to pingStream(channel.streamUrl) }
+                            async(Dispatchers.IO) { channel to pingStream(channel.streamUrl) }
                         }.map { it.await() }
                     }
 
@@ -119,18 +138,23 @@ class StreamHealthCheckWorker @AssistedInject constructor(
                 offset += PAGE_SIZE
             }
 
-            if (capped && checkedChannels < totalChannels) {
+            val nextOffset = nextStreamHealthOffset(startOffset, checkedChannels, totalChannels)
+            if (capped && nextOffset != null) {
                 Timber.w(
-                    "StreamHealthCheckWorker: reached per-run cap; checked %d of %d channels for playlist %d",
-                    checkedChannels, totalChannels, playlistId
+                    "StreamHealthCheckWorker: reached per-run cap; checked %d channels for playlist %d and will continue at offset %d",
+                    checkedChannels,
+                    playlistId,
+                    nextOffset
                 )
+                enqueueForPlaylist(applicationContext, playlistId, nextOffset, append = true)
             }
             Timber.d("StreamHealthCheckWorker: done. alive=%d dead=%d unknown=%d", aliveCount, deadCount, unknownCount)
             Result.success(
                 workDataOf(
                     KEY_ALIVE_COUNT to aliveCount,
                     KEY_DEAD_COUNT to deadCount,
-                    KEY_UNKNOWN_COUNT to unknownCount
+                    KEY_UNKNOWN_COUNT to unknownCount,
+                    KEY_NEXT_OFFSET to (nextOffset ?: NO_NEXT_OFFSET)
                 )
             )
         } catch (e: Exception) {
@@ -165,19 +189,34 @@ class StreamHealthCheckWorker @AssistedInject constructor(
 
     companion object {
         const val KEY_PLAYLIST_ID = "playlist_id"
+        const val KEY_START_OFFSET = "start_offset"
         const val KEY_ALIVE_COUNT = "alive_count"
         const val KEY_DEAD_COUNT = "dead_count"
         const val KEY_UNKNOWN_COUNT = "unknown_count"
+        const val KEY_NEXT_OFFSET = "next_offset"
         const val DEAD_STREAM_SENTINEL = -1
+        const val NO_NEXT_OFFSET = -1
         private const val WORK_TAG = "stream_health_check"
         private const val PAGE_SIZE = 100
         private const val BATCH_SIZE = 10
         private const val BATCH_DELAY_MS = 200L
 
-        /** Upper bound on channels probed per run to keep runtime/battery within WorkManager limits. */
-        const val MAX_CHANNELS_PER_RUN = 2000
+        /**
+         * At an 8 second per-request timeout and ten concurrent probes, 500 channels fit inside
+         * a conservative WorkManager execution window even on an entirely unresponsive source.
+         */
+        const val MAX_CHANNELS_PER_RUN = 500
 
         fun runForPlaylist(context: Context, playlistId: Long) {
+            enqueueForPlaylist(context, playlistId, startOffset = 0, append = false)
+        }
+
+        private fun enqueueForPlaylist(
+            context: Context,
+            playlistId: Long,
+            startOffset: Int,
+            append: Boolean
+        ) {
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
                 .setRequiresBatteryNotLow(true)
@@ -185,13 +224,33 @@ class StreamHealthCheckWorker @AssistedInject constructor(
 
             val request = OneTimeWorkRequestBuilder<StreamHealthCheckWorker>()
                 .setConstraints(constraints)
-                .setInputData(workDataOf(KEY_PLAYLIST_ID to playlistId))
+                .setInputData(
+                    workDataOf(
+                        KEY_PLAYLIST_ID to playlistId,
+                        KEY_START_OFFSET to startOffset
+                    )
+                )
                 .addTag(WORK_TAG)
                 .setBackoffCriteria(BackoffPolicy.LINEAR, 10, TimeUnit.MINUTES)
                 .build()
 
-            WorkManager.getInstance(context).enqueue(request)
-            Timber.d("StreamHealthCheckWorker: enqueued for playlist $playlistId")
+            val policy = if (append) {
+                ExistingWorkPolicy.APPEND_OR_REPLACE
+            } else {
+                ExistingWorkPolicy.KEEP
+            }
+            WorkManager.getInstance(context).enqueueUniqueWork(
+                workNameFor(playlistId),
+                policy,
+                request
+            )
+            Timber.d(
+                "StreamHealthCheckWorker: enqueued for playlist %d from offset %d",
+                playlistId,
+                startOffset
+            )
         }
+
+        internal fun workNameFor(playlistId: Long): String = "${WORK_TAG}_$playlistId"
     }
 }
