@@ -50,33 +50,42 @@ internal fun EpisodeEntity.stableContentKey(): String = when {
 /** Carry the previous id + favorite/online/last-watched state onto refreshed channels. */
 internal fun List<ChannelEntity>.withPreservedChannelState(
     existing: Map<String, ChannelEntity>
-): List<ChannelEntity> = map { incoming ->
-    val previous = existing[incoming.stableContentKey()] ?: return@map incoming
-    incoming.copy(
-        id = previous.id,
-        isFavorite = previous.isFavorite,
-        lastWatched = previous.lastWatched,
-        isOnline = previous.isOnline
-    )
+): List<ChannelEntity> {
+    val claimedIds = mutableSetOf<Long>()
+    return map { incoming ->
+        val previous = existing[incoming.stableContentKey()]
+            ?.takeIf { it.id > 0L && claimedIds.add(it.id) }
+            ?: return@map incoming
+        incoming.copy(
+            id = previous.id,
+            isFavorite = previous.isFavorite,
+            lastWatched = previous.lastWatched,
+            isOnline = previous.isOnline
+        )
+    }
 }
 
 /** Carry the previous id + favorite/progress state onto refreshed movies (also backfills addedAt). */
 internal fun List<MovieEntity>.withPreservedMovieState(
     existing: Map<String, MovieEntity>,
     syncTime: Long
-): List<MovieEntity> = map { incoming ->
-    val previous = existing[incoming.stableContentKey()]
-    if (previous == null) {
-        incoming.copy(addedAt = incoming.addedAt.takeIf { it > 0L } ?: syncTime)
-    } else {
-        incoming.copy(
-            id = previous.id,
-            addedAt = previous.addedAt.takeIf { it > 0L } ?: syncTime,
-            isFavorite = previous.isFavorite,
-            lastPosition = previous.lastPosition,
-            lastWatched = previous.lastWatched,
-            totalDuration = previous.totalDuration
-        )
+): List<MovieEntity> {
+    val claimedIds = mutableSetOf<Long>()
+    return map { incoming ->
+        val previous = existing[incoming.stableContentKey()]
+            ?.takeIf { it.id > 0L && claimedIds.add(it.id) }
+        if (previous == null) {
+            incoming.copy(addedAt = incoming.addedAt.takeIf { it > 0L } ?: syncTime)
+        } else {
+            incoming.copy(
+                id = previous.id,
+                addedAt = previous.addedAt.takeIf { it > 0L } ?: syncTime,
+                isFavorite = previous.isFavorite,
+                lastPosition = previous.lastPosition,
+                lastWatched = previous.lastWatched,
+                totalDuration = previous.totalDuration
+            )
+        }
     }
 }
 
@@ -84,30 +93,39 @@ internal fun List<MovieEntity>.withPreservedMovieState(
 internal fun List<SeriesEntity>.withPreservedSeriesState(
     existing: Map<String, SeriesEntity>,
     syncTime: Long
-): List<SeriesEntity> = map { incoming ->
-    val previous = existing[incoming.stableContentKey()]
-    if (previous == null) {
-        incoming.copy(addedAt = incoming.addedAt.takeIf { it > 0L } ?: syncTime)
-    } else {
-        incoming.copy(
-            id = previous.id,
-            addedAt = previous.addedAt.takeIf { it > 0L } ?: syncTime,
-            isFavorite = previous.isFavorite,
-            lastWatchedEpisodeId = previous.lastWatchedEpisodeId
-        )
+): List<SeriesEntity> {
+    val claimedIds = mutableSetOf<Long>()
+    return map { incoming ->
+        val previous = existing[incoming.stableContentKey()]
+            ?.takeIf { it.id > 0L && claimedIds.add(it.id) }
+        if (previous == null) {
+            incoming.copy(addedAt = incoming.addedAt.takeIf { it > 0L } ?: syncTime)
+        } else {
+            incoming.copy(
+                id = previous.id,
+                addedAt = previous.addedAt.takeIf { it > 0L } ?: syncTime,
+                isFavorite = previous.isFavorite,
+                lastWatchedEpisodeId = previous.lastWatchedEpisodeId
+            )
+        }
     }
 }
 
 /** Carry the previous id + favorite/progress state onto refreshed episodes. */
 internal fun List<EpisodeEntity>.withPreservedEpisodeState(
     existing: Map<String, EpisodeEntity>
-): List<EpisodeEntity> = map { incoming ->
-    val previous = existing[incoming.stableContentKey()] ?: return@map incoming
-    incoming.copy(
-        id = previous.id,
-        isFavorite = previous.isFavorite,
-        lastPosition = previous.lastPosition,
-        lastWatched = previous.lastWatched,
-        totalDuration = previous.totalDuration
-    )
+): List<EpisodeEntity> {
+    val claimedIds = mutableSetOf<Long>()
+    return map { incoming ->
+        val previous = existing[incoming.stableContentKey()]
+            ?.takeIf { it.id > 0L && claimedIds.add(it.id) }
+            ?: return@map incoming
+        incoming.copy(
+            id = previous.id,
+            isFavorite = previous.isFavorite,
+            lastPosition = previous.lastPosition,
+            lastWatched = previous.lastWatched,
+            totalDuration = previous.totalDuration
+        )
+    }
 }

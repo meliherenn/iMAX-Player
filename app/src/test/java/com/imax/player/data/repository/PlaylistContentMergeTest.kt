@@ -62,6 +62,21 @@ class PlaylistContentMergeTest {
         assertThat(merged.id).isEqualTo(0L)
     }
 
+    @Test
+    fun `duplicate incoming natural keys never reuse one persisted id twice`() {
+        val previous = channel(id = 42, streamId = 7)
+        val incoming = listOf(
+            channel(streamId = 7, name = "First duplicate"),
+            channel(streamId = 7, name = "Second duplicate")
+        )
+
+        val merged = incoming.withPreservedChannelState(
+            mapOf(previous.stableContentKey() to previous)
+        )
+
+        assertThat(merged.map { it.id }).containsExactly(42L, 0L).inOrder()
+    }
+
     // ─── Movies ─────────────────────────────────────────────────────────────────
 
     @Test

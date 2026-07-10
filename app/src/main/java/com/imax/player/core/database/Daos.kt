@@ -343,6 +343,9 @@ interface CategoryDao {
 
     @Query("DELETE FROM categories WHERE playlistId = :playlistId")
     suspend fun deleteByPlaylist(playlistId: Long)
+
+    @Query("DELETE FROM categories WHERE playlistId = :playlistId AND contentType = :contentType")
+    suspend fun deleteByPlaylistAndContentType(playlistId: Long, contentType: String)
 }
 
 @Dao

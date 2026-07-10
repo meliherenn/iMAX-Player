@@ -2,17 +2,74 @@ package com.imax.player.data.parser
 
 import com.google.common.truth.Truth.assertThat
 import com.imax.player.core.network.XtreamApi
+import com.imax.player.core.network.dto.XtreamCategory
+import com.imax.player.core.network.dto.XtreamLiveStream
 import com.imax.player.core.network.dto.XtreamSeriesInfo
 import io.mockk.coEvery
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.ResponseBody.Companion.toResponseBody
+import retrofit2.HttpException
+import retrofit2.Response
+import java.io.IOException
 import org.junit.Test
 
 class XtreamClientTest {
     private val api = mockk<XtreamApi>()
     private val client = XtreamClient(api)
     private val json = Json { ignoreUnknownKeys = true }
+
+    @Test
+    fun `content refresh fails instead of returning a destructive partial snapshot`() = runTest {
+        coEvery {
+            api.getLiveCategories(any(), any(), any(), any())
+        } returns listOf(XtreamCategory(categoryId = "1", categoryName = "News"))
+        coEvery {
+            api.getLiveStreams(any(), any(), any(), any(), any())
+        } returns listOf(XtreamLiveStream(streamId = 1, name = "Synthetic live", categoryId = "1"))
+        coEvery {
+            api.getVodCategories(any(), any(), any(), any())
+        } throws IOException("Synthetic VOD timeout")
+
+        val error = runCatching {
+            client.loadContent(
+                serverUrl = "https://provider.example",
+                username = "user",
+                password = "pass",
+                playlistId = 1L
+            )
+        }.exceptionOrNull()
+
+        assertThat(error).isInstanceOf(IOException::class.java)
+    }
+
+    @Test
+    fun `live only provider keeps a successful live snapshot when optional catalogs are unsupported`() = runTest {
+        coEvery {
+            api.getLiveCategories(any(), any(), any(), any())
+        } returns listOf(XtreamCategory(categoryId = "1", categoryName = "News"))
+        coEvery {
+            api.getLiveStreams(any(), any(), any(), any(), any())
+        } returns listOf(XtreamLiveStream(streamId = 1, name = "Synthetic live", categoryId = "1"))
+        coEvery {
+            api.getVodCategories(any(), any(), any(), any())
+        } throws unsupportedCatalogHttpException()
+        coEvery {
+            api.getSeriesCategories(any(), any(), any(), any())
+        } throws unsupportedCatalogHttpException()
+
+        val result = client.loadContent(
+            serverUrl = "https://provider.example",
+            username = "user",
+            password = "pass",
+            playlistId = 1L
+        )
+
+        assertThat(result.channels).hasSize(1)
+        assertThat(result.loadedSections).containsExactly(XtreamContentSection.LIVE)
+    }
 
     @Test
     fun `series episodes accept mixed provider value types`() = runTest {
@@ -166,4 +223,11 @@ class XtreamClientTest {
         assertThat(episodes.single().streamUrl)
             .isEqualTo("https://provider.example/series/user/pass/24680.ts")
     }
+
+    private fun unsupportedCatalogHttpException(): HttpException = HttpException(
+        Response.error<Any>(
+            404,
+            "unsupported catalog".toResponseBody("text/plain".toMediaType())
+        )
+    )
 }

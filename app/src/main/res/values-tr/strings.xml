@@ -92,6 +92,14 @@
     <string name="buffering">Önbelleğe alınıyor…</string>
     <string name="reconnecting">Yeniden bağlanılıyor…</string>
     <string name="playback_error">Oynatma hatası. Tekrar deneniyor…</string>
+    <string name="retry_no_internet_attempt">İnternet bağlantınızı kontrol edin (%1$d/%2$d)</string>
+    <string name="retry_stream_offline_attempt">Yayın şu an kapalı, yeniden deneniyor… (%1$d/%2$d)</string>
+    <string name="retry_playback_error_attempt">Oynatma hatası, farklı format deneniyor… (%1$d/%2$d)</string>
+    <string name="retry_unknown_attempt">Bağlantı hatası, yeniden deneniyor… (%1$d/%2$d)</string>
+    <string name="retry_waiting_for_network">İnternet bağlantısı bekleniyor…</string>
+    <string name="retry_no_internet_exhausted">İnternet bağlantısı yok. Lütfen ağ ayarlarınızı kontrol edin.</string>
+    <string name="retry_stream_offline_exhausted">Yayın şu an erişilemiyor. Lütfen daha sonra tekrar deneyin.</string>
+    <string name="retry_playback_error_exhausted">Bu içerik oynatılamıyor. Farklı bir kanal seçin.</string>
 
     <string name="settings_app_language">Uygulama Dili</string>
     <string name="language_turkish">Türkçe</string>

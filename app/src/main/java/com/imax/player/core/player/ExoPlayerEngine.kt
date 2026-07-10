@@ -527,7 +527,8 @@ class ExoPlayerEngine @Inject constructor(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                Timber.e(error, "ExoPlayer error: ${error.errorCodeName}")
+                // Media exceptions may include a DataSpec URL with provider credentials.
+                Timber.e("ExoPlayer error: %s", error.errorCodeName)
                 pendingPlaybackRequest = null
                 stopProgressTracking()
                 _state.value = _state.value.copy(

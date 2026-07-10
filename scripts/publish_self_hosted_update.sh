@@ -32,6 +32,35 @@ NOTES_FILE="${3:-}"
 BUILD_TASK="${BUILD_TASK:-:app:assembleSelfHostedRelease}"
 MIN_SUPPORTED_VERSION_CODE="${MIN_SUPPORTED_VERSION_CODE:-0}"
 
+resolve_apksigner() {
+  if [[ -n "${APKSIGNER:-}" && -x "$APKSIGNER" ]]; then
+    printf '%s\n' "$APKSIGNER"
+    return 0
+  fi
+
+  local from_path
+  from_path="$(command -v apksigner || true)"
+  if [[ -n "$from_path" ]]; then
+    printf '%s\n' "$from_path"
+    return 0
+  fi
+
+  local sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+  if [[ -z "$sdk_root" && -f "$ROOT_DIR/local.properties" ]]; then
+    sdk_root="$(awk -F= '/^sdk.dir=/{ sub(/\r$/, "", $2); print $2; exit }' "$ROOT_DIR/local.properties")"
+  fi
+
+  local candidate
+  local resolved=""
+  for candidate in "$sdk_root"/build-tools/*/apksigner; do
+    [[ -x "$candidate" ]] || continue
+    resolved="$candidate"
+  done
+
+  [[ -n "$resolved" ]] || return 1
+  printf '%s\n' "$resolved"
+}
+
 if [[ "$MANDATORY" != "true" && "$MANDATORY" != "false" ]]; then
   echo "mandatory must be true or false" >&2
   exit 1
@@ -41,6 +70,11 @@ if [[ ! -f "$VERSION_FILE" ]]; then
   echo "Missing $VERSION_FILE" >&2
   exit 1
 fi
+
+APKSIGNER_BIN="$(resolve_apksigner)" || {
+  echo "Unable to find apksigner. Set APKSIGNER or configure the Android SDK." >&2
+  exit 1
+}
 
 CURRENT_CODE="$(awk -F= '/^VERSION_CODE=/{print $2}' "$VERSION_FILE" | tr -d '[:space:]')"
 if [[ -z "$CURRENT_CODE" ]]; then
@@ -81,8 +115,8 @@ if [[ -z "$APK_SOURCE" ]]; then
   exit 1
 fi
 
-if [[ "$APK_SOURCE" == *unsigned* ]]; then
-  echo "Refusing to publish an unsigned APK. Configure release signing first." >&2
+if ! "$APKSIGNER_BIN" verify --verbose "$APK_SOURCE"; then
+  echo "Refusing to publish an APK that does not pass apksigner verification." >&2
   exit 1
 fi
 

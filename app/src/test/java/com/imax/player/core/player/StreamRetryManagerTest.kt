@@ -1,14 +1,9 @@
 package com.imax.player.core.player
 
 import com.google.common.truth.Truth.assertThat
-import io.mockk.*
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.*
-import org.junit.After
-import org.junit.Before
+import com.imax.player.R
 import org.junit.Test
 
-@OptIn(ExperimentalCoroutinesApi::class)
 class StreamRetryManagerTest {
 
     // We test only the pure logic parts that don't need Android Context
@@ -106,34 +101,31 @@ class StreamRetryManagerTest {
 
     @Test
     fun `no internet message contains network check text`() {
-        val msg = buildMessage(StreamErrorType.NO_INTERNET, 1, 3)
-        assertThat(msg.lowercase()).containsMatch("internet|bağlantı")
+        assertThat(retryAttemptMessageRes(StreamErrorType.NO_INTERNET))
+            .isEqualTo(R.string.retry_no_internet_attempt)
     }
 
     @Test
     fun `stream offline message contains retry text`() {
-        val msg = buildMessage(StreamErrorType.STREAM_OFFLINE, 2, 3)
-        assertThat(msg).contains("2/3")
+        assertThat(retryAttemptMessageRes(StreamErrorType.STREAM_OFFLINE))
+            .isEqualTo(R.string.retry_stream_offline_attempt)
     }
 
     @Test
     fun `messages include attempt counter`() {
-        listOf(StreamErrorType.NO_INTERNET, StreamErrorType.STREAM_OFFLINE,
-               StreamErrorType.PLAYBACK_ERROR, StreamErrorType.UNKNOWN).forEach { type ->
-            val msg = buildMessage(type, 2, 3)
-            assertThat(msg).contains("2/3")
-        }
+        assertThat(retryAttemptMessageRes(StreamErrorType.PLAYBACK_ERROR))
+            .isEqualTo(R.string.retry_playback_error_attempt)
+        assertThat(retryAttemptMessageRes(StreamErrorType.UNKNOWN))
+            .isEqualTo(R.string.retry_unknown_attempt)
     }
 
-    // Helper to replicate message logic without requiring Context
-    private fun buildMessage(type: StreamErrorType, attempt: Int, max: Int) = when (type) {
-        StreamErrorType.NO_INTERNET ->
-            "İnternet bağlantınızı kontrol edin ($attempt/$max)"
-        StreamErrorType.STREAM_OFFLINE ->
-            "Yayın şu an kapalı, yeniden deneniyor... ($attempt/$max)"
-        StreamErrorType.PLAYBACK_ERROR ->
-            "Oynatma hatası, farklı format deneniyor... ($attempt/$max)"
-        StreamErrorType.UNKNOWN ->
-            "Bağlantı hatası, yeniden deneniyor... ($attempt/$max)"
+    @Test
+    fun `exhausted messages map each error type to a localized resource`() {
+        assertThat(retryExhaustedMessageRes(StreamErrorType.NO_INTERNET))
+            .isEqualTo(R.string.retry_no_internet_exhausted)
+        assertThat(retryExhaustedMessageRes(StreamErrorType.STREAM_OFFLINE))
+            .isEqualTo(R.string.retry_stream_offline_exhausted)
+        assertThat(retryExhaustedMessageRes(StreamErrorType.PLAYBACK_ERROR))
+            .isEqualTo(R.string.retry_playback_error_exhausted)
     }
 }

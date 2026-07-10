@@ -2,6 +2,9 @@ package com.imax.player.data.parser
 
 import com.google.common.truth.Truth.assertThat
 import com.imax.player.core.player.parsePlaybackSource
+import java.io.IOException
+import java.io.InputStream
+import org.junit.Assert.assertThrows
 import org.junit.Before
 import org.junit.Test
 
@@ -146,6 +149,29 @@ class M3uParserTest {
         assertThat(result.channels).isEmpty()
         assertThat(result.movies).isEmpty()
         assertThat(result.series).isEmpty()
+    }
+
+    @Test
+    fun `read failure is propagated instead of returning a partial playlist`() {
+        val truncatedInput = object : InputStream() {
+            private val prefix = "#EXTM3U\n#EXTINF:-1,First\nhttps://stream.example.test/1\n".byteInputStream()
+
+            override fun read(): Int {
+                val next = prefix.read()
+                if (next >= 0) return next
+                throw IOException("Synthetic truncated response")
+            }
+
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                val read = prefix.read(buffer, offset, length)
+                if (read >= 0) return read
+                throw IOException("Synthetic truncated response")
+            }
+        }
+
+        assertThrows(IOException::class.java) {
+            parser.parse(truncatedInput, 1L)
+        }
     }
 
     @Test

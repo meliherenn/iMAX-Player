@@ -1,9 +1,16 @@
 package com.imax.player.core.player
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.net.Uri
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import androidx.core.content.ContextCompat
 import com.imax.player.core.common.SensitiveLog
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -24,6 +31,31 @@ import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
 import org.videolan.libvlc.interfaces.IVLCVout
 import timber.log.Timber
+import kotlin.math.roundToInt
+
+internal enum class VlcAudioFocusAction {
+    NONE,
+    PAUSE_RETAINING_FOCUS,
+    PAUSE_AND_ABANDON,
+    DUCK,
+    RESTORE,
+    RESTORE_AND_RESUME
+}
+
+internal fun vlcAudioFocusAction(
+    focusChange: Int,
+    pausedByFocus: Boolean
+): VlcAudioFocusAction = when (focusChange) {
+    AudioManager.AUDIOFOCUS_LOSS -> VlcAudioFocusAction.PAUSE_AND_ABANDON
+    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> VlcAudioFocusAction.PAUSE_RETAINING_FOCUS
+    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> VlcAudioFocusAction.DUCK
+    AudioManager.AUDIOFOCUS_GAIN -> if (pausedByFocus) {
+        VlcAudioFocusAction.RESTORE_AND_RESUME
+    } else {
+        VlcAudioFocusAction.RESTORE
+    }
+    else -> VlcAudioFocusAction.NONE
+}
 
 @Singleton
 class VlcPlayerEngine @Inject constructor(
@@ -41,6 +73,32 @@ class VlcPlayerEngine @Inject constructor(
     private var mediaPlayer: MediaPlayer? = null
     private var scope: CoroutineScope? = null
     private var progressJob: Job? = null
+    private var hasAudioFocus = false
+    private var pausedByAudioFocus = false
+    private var volumeBeforeDucking: Int? = null
+    private var noisyReceiverRegistered = false
+
+    private val audioManager: AudioManager by lazy {
+        context.getSystemService(AudioManager::class.java)
+    }
+    private val audioAttributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_MEDIA)
+        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+        .build()
+    private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        scope?.launch { handleAudioFocusChange(focusChange) }
+    }
+    private val audioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+        .setAudioAttributes(audioAttributes)
+        .setOnAudioFocusChangeListener(audioFocusChangeListener)
+        .build()
+    private val becomingNoisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                scope?.launch { pauseForAudioFocus(abandonFocus = true) }
+            }
+        }
+    }
 
     private var configuredBufferMs: Long = 30_000L
     private var configuredLatencyMode: String = LiveLatencyMode.BALANCED.name
@@ -117,6 +175,8 @@ class VlcPlayerEngine @Inject constructor(
 
     override fun release() {
         stopProgressTracking()
+        abandonAudioFocus()
+        pausedByAudioFocus = false
         pendingUrl = null
         pendingStartPos = 0L
         cleanupSurface()
@@ -193,13 +253,18 @@ class VlcPlayerEngine @Inject constructor(
 
     override fun pause() {
         mediaPlayer?.pause()
+        pausedByAudioFocus = false
+        abandonAudioFocus()
         playbackState = PlaybackState.PAUSED
         publishState()
     }
 
     override fun resume() {
-        mediaPlayer?.play()
-        playbackState = PlaybackState.PLAYING
+        if (requestAudioFocus()) {
+            pausedByAudioFocus = false
+            mediaPlayer?.play()
+            playbackState = PlaybackState.PLAYING
+        }
         publishState()
     }
 
@@ -210,6 +275,8 @@ class VlcPlayerEngine @Inject constructor(
             Timber.w(throwable, "VLC stop failed")
         }
         stopProgressTracking()
+        abandonAudioFocus()
+        pausedByAudioFocus = false
         pendingUrl = null
         pendingStartPos = 0L
         playbackState = PlaybackState.IDLE
@@ -412,6 +479,13 @@ class VlcPlayerEngine @Inject constructor(
             player.media = media
             media.release()
             player.rate = currentPlaybackSpeed
+            if (!requestAudioFocus()) {
+                playbackState = PlaybackState.PAUSED
+                currentErrorMessage = "Audio focus is unavailable"
+                publishState()
+                return
+            }
+            pausedByAudioFocus = false
             player.play()
 
             if (startPosition > 0L) {
@@ -427,8 +501,16 @@ class VlcPlayerEngine @Inject constructor(
             publishState()
             Timber.d("VLC playback started: %s", SensitiveLog.redactUrl(source.url))
         } catch (throwable: Throwable) {
-            Timber.e(throwable, "VLC play failed: %s", SensitiveLog.redactUrl(source.url))
-            currentErrorMessage = "VLC playback failed: ${throwable.localizedMessage}"
+            // A player/HTTP exception can retain provider headers or credentials. Keep the
+            // diagnostic useful without sending the raw throwable to the debug log.
+            Timber.e(
+                "VLC play failed for %s: %s",
+                SensitiveLog.redactUrl(source.url),
+                throwable.javaClass.simpleName
+            )
+            abandonAudioFocus()
+            pausedByAudioFocus = false
+            currentErrorMessage = "VLC playback failed"
             playbackState = PlaybackState.ERROR
             publishState()
         }
@@ -551,17 +633,24 @@ class VlcPlayerEngine @Inject constructor(
             MediaPlayer.Event.Stopped -> {
                 playbackState = PlaybackState.STOPPED
                 stopProgressTracking()
+                // startPlaybackInternal calls stop before replacing media. The explicit stop()
+                // and release() paths abandon focus themselves, so doing it here would race a
+                // new request and accidentally release its freshly acquired focus.
             }
 
             MediaPlayer.Event.EndReached -> {
                 playbackState = PlaybackState.ENDED
                 stopProgressTracking()
+                abandonAudioFocus()
+                pausedByAudioFocus = false
             }
 
             MediaPlayer.Event.EncounteredError -> {
                 playbackState = PlaybackState.ERROR
                 currentErrorMessage = "VLC playback error"
                 stopProgressTracking()
+                abandonAudioFocus()
+                pausedByAudioFocus = false
             }
 
             MediaPlayer.Event.TimeChanged -> {
@@ -587,6 +676,101 @@ class VlcPlayerEngine @Inject constructor(
             }
         }
         publishState()
+    }
+
+    private fun requestAudioFocus(): Boolean {
+        if (hasAudioFocus) return true
+        val granted = audioManager.requestAudioFocus(audioFocusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        hasAudioFocus = granted
+        if (granted) registerBecomingNoisyReceiver()
+        return granted
+    }
+
+    private fun abandonAudioFocus() {
+        if (hasAudioFocus) {
+            audioManager.abandonAudioFocusRequest(audioFocusRequest)
+        }
+        hasAudioFocus = false
+        volumeBeforeDucking?.let { volume ->
+            runCatching { mediaPlayer?.volume = volume }
+        }
+        volumeBeforeDucking = null
+        unregisterBecomingNoisyReceiver()
+    }
+
+    private fun handleAudioFocusChange(focusChange: Int) {
+        when (vlcAudioFocusAction(focusChange, pausedByAudioFocus)) {
+            VlcAudioFocusAction.PAUSE_RETAINING_FOCUS -> pauseForAudioFocus(abandonFocus = false)
+            VlcAudioFocusAction.PAUSE_AND_ABANDON -> pauseForAudioFocus(abandonFocus = true)
+            VlcAudioFocusAction.DUCK -> duckAudio()
+            VlcAudioFocusAction.RESTORE -> restoreAudioVolume()
+            VlcAudioFocusAction.RESTORE_AND_RESUME -> {
+                restoreAudioVolume()
+                // Only a transient loss keeps our focus request. A late gain after a permanent
+                // loss/noisy-route event must never restart playback without reacquiring focus.
+                if (hasAudioFocus && pausedByAudioFocus) {
+                    pausedByAudioFocus = false
+                    mediaPlayer?.play()
+                    playbackState = PlaybackState.PLAYING
+                    publishState()
+                }
+            }
+            VlcAudioFocusAction.NONE -> Unit
+        }
+    }
+
+    private fun pauseForAudioFocus(abandonFocus: Boolean) {
+        val playbackWasActive = mediaPlayer?.isPlaying == true ||
+            playbackState == PlaybackState.PLAYING ||
+            playbackState == PlaybackState.BUFFERING
+        if (playbackWasActive) {
+            pausedByAudioFocus = true
+            mediaPlayer?.pause()
+            playbackState = PlaybackState.PAUSED
+            stopProgressTracking()
+            publishState()
+        }
+        if (abandonFocus) {
+            // Permanent/noisy loss must not be treated as an automatically resumable pause.
+            pausedByAudioFocus = false
+            abandonAudioFocus()
+        }
+    }
+
+    private fun duckAudio() {
+        val player = mediaPlayer ?: return
+        if (!player.isPlaying || volumeBeforeDucking != null) return
+        val currentVolume = player.volume
+        volumeBeforeDucking = currentVolume
+        player.volume = (currentVolume * DUCK_VOLUME_MULTIPLIER).roundToInt().coerceAtLeast(1)
+    }
+
+    private fun restoreAudioVolume() {
+        val volume = volumeBeforeDucking ?: return
+        runCatching { mediaPlayer?.volume = volume }
+        volumeBeforeDucking = null
+    }
+
+    private fun registerBecomingNoisyReceiver() {
+        if (noisyReceiverRegistered) return
+        noisyReceiverRegistered = runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                becomingNoisyReceiver,
+                IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            true
+        }.getOrElse { error ->
+            Timber.w(error, "Unable to register VLC noisy-audio receiver")
+            false
+        }
+    }
+
+    private fun unregisterBecomingNoisyReceiver() {
+        if (!noisyReceiverRegistered) return
+        runCatching { context.unregisterReceiver(becomingNoisyReceiver) }
+        noisyReceiverRegistered = false
     }
 
     private fun updateTrackInfo() {
@@ -771,6 +955,10 @@ class VlcPlayerEngine @Inject constructor(
     private fun stopProgressTracking() {
         progressJob?.cancel()
         progressJob = null
+    }
+
+    private companion object {
+        const val DUCK_VOLUME_MULTIPLIER = 0.2f
     }
 
     private fun publishState() {

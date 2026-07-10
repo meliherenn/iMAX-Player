@@ -121,7 +121,7 @@ fun Episode.toEntity() = EpisodeEntity(
 
 fun CategoryEntity.toModel() = Category(
     id = id, playlistId = playlistId, categoryId = categoryId,
-    name = name, contentType = ContentType.valueOf(contentType),
+    name = name, contentType = contentType.toContentTypeOrDefault(),
     parentId = parentId, itemCount = itemCount
 )
 
@@ -138,7 +138,7 @@ fun EpgProgramEntity.toModel() = EpgProgram(
 )
 
 fun WatchHistoryEntity.toModel() = WatchHistoryItem(
-    id = id, contentId = contentId, contentType = ContentType.valueOf(contentType),
+    id = id, contentId = contentId, contentType = contentType.toContentTypeOrDefault(),
     title = title, posterUrl = posterUrl, streamUrl = streamUrl,
     position = position, totalDuration = totalDuration, progress = progress,
     timestamp = timestamp, seasonNumber = seasonNumber,
@@ -152,3 +152,15 @@ fun WatchHistoryItem.toEntity() = WatchHistoryEntity(
     timestamp = timestamp, seasonNumber = seasonNumber,
     episodeNumber = episodeNumber, seriesName = seriesName
 )
+
+/**
+ * Provider/legacy database values are not trustworthy enough for valueOf(). Keep a malformed
+ * row from terminating an entire Room Flow; LIVE is the least surprising fallback because it
+ * has no resume-only semantics and remains playable from the library.
+ */
+private fun String.toContentTypeOrDefault(): ContentType = when (trim().uppercase(Locale.ROOT)) {
+    ContentType.LIVE.name, "CHANNEL", "TV" -> ContentType.LIVE
+    ContentType.MOVIE.name, "VOD", "FILM" -> ContentType.MOVIE
+    ContentType.SERIES.name, "TV_SERIES" -> ContentType.SERIES
+    else -> ContentType.LIVE
+}

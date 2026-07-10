@@ -13,6 +13,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import timber.log.Timber
 import java.io.BufferedReader
+import java.io.IOException
 import java.io.InputStream
 import java.io.InputStreamReader
 import javax.inject.Inject
@@ -86,9 +87,20 @@ class M3uParser @Inject constructor() {
                     }
                 }
             }
+        } catch (e: IOException) {
+            // Returning entries accumulated up to this point would make a caller mistake a
+            // truncated source for an authoritative playlist and replace valid stored content
+            // with only that partial result. Individual malformed EXTINF rows are still handled
+            // inside parseEntry, so only stream/transport failures abort the import.
+            e.rethrowIfCancellation()
+            throw e
         } catch (e: Exception) {
             e.rethrowIfCancellation()
-            Timber.e(e, "Error parsing M3U")
+            Timber.e("M3U parsing failed: %s", e.javaClass.simpleName)
+            // The only intentionally recoverable parse failures are handled per-entry in
+            // parseEntry. Anything escaping the main loop means the input is not a complete,
+            // trustworthy snapshot and must not be persisted as a partial playlist.
+            throw e
         }
 
         return categorize(entries, playlistId, epgUrls)
@@ -121,7 +133,9 @@ class M3uParser @Inject constructor() {
                 catchupSource = catchup
             )
         } catch (e: Exception) {
-            Timber.w(e, "Failed to parse EXTINF: $extinf")
+            // EXTINF attributes can carry provider-specific request headers. Do not emit the
+            // raw line to debug logs.
+            Timber.w("Failed to parse EXTINF metadata: %s", e.javaClass.simpleName)
             return null
         }
     }

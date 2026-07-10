@@ -92,6 +92,14 @@
     <string name="buffering">Buffering…</string>
     <string name="reconnecting">Reconnecting…</string>
     <string name="playback_error">Playback error. Retrying…</string>
+    <string name="retry_no_internet_attempt">Check your internet connection (%1$d/%2$d)</string>
+    <string name="retry_stream_offline_attempt">This stream is unavailable. Retrying… (%1$d/%2$d)</string>
+    <string name="retry_playback_error_attempt">Playback failed. Trying another format… (%1$d/%2$d)</string>
+    <string name="retry_unknown_attempt">Connection failed. Retrying… (%1$d/%2$d)</string>
+    <string name="retry_waiting_for_network">Waiting for an internet connection…</string>
+    <string name="retry_no_internet_exhausted">No internet connection. Check your network settings.</string>
+    <string name="retry_stream_offline_exhausted">This stream is unavailable. Please try again later.</string>
+    <string name="retry_playback_error_exhausted">This content cannot be played. Choose another channel.</string>
 
     <string name="settings_app_language">App Language</string>
     <string name="language_turkish">Türkçe</string>
