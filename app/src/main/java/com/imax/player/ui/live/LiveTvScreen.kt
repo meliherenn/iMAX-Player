@@ -216,6 +216,7 @@ private fun TvLiveTvContent(
     val categoryFocusRequesters = remember(displayCategories.map { it.id }) {
         displayCategories.associate { it.id to FocusRequester() }
     }
+    var hasRequestedInitialFocus by remember { mutableStateOf(false) }
     Row(modifier = Modifier.fillMaxSize()) {
         val display = if (state.selectedGroup != null)
             state.channels.filter { it.groupTitle == state.selectedGroup }
@@ -234,12 +235,18 @@ private fun TvLiveTvContent(
         val firstChannelRequester = display.firstOrNull()
             ?.let { channel -> channelFocusRequesters[channel.id] }
 
-        LaunchedEffect(state.isLoading, state.selectedGroup, display.firstOrNull()?.id) {
-            if (!state.isLoading) {
-                withFrameNanos { }
-                selectedCategoryRequester
-                    ?.requestFocusSafely()
-                    ?: firstChannelRequester?.requestFocusSafely()
+        // A selected group and the first channel change frequently as EPG/content flows
+        // update. Re-requesting a category on each change interrupted D-pad navigation and
+        // made focus jump back to the category rail. Establish one deterministic entry focus
+        // only; normal focus traversal owns all subsequent updates.
+        LaunchedEffect(state.isLoading, selectedCategoryRequester, firstChannelRequester) {
+            if (!hasRequestedInitialFocus && !state.isLoading) {
+                val initialRequester = selectedCategoryRequester ?: firstChannelRequester
+                if (initialRequester != null) {
+                    withFrameNanos { }
+                    initialRequester.requestFocusSafely()
+                    hasRequestedInitialFocus = true
+                }
             }
         }
 
