@@ -1,6 +1,8 @@
 package com.imax.player.ui.settings
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -9,11 +11,14 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -21,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.imax.player.core.designsystem.theme.ImaxColors
 import com.imax.player.core.security.ParentalControlManager
+import com.imax.player.ui.components.rememberTvFocusVisualState
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Parental Control Settings Section
@@ -44,16 +50,79 @@ fun ParentalControlSection(
     var verifyPinPurpose by remember { mutableStateOf(VerifyPurpose.TOGGLE_LOCK) }
     var showCategorySheet by remember { mutableStateOf(false) }
     var showClearPinDialog by remember { mutableStateOf(false) }
+    val childLockFocusRequester = remember { FocusRequester() }
+    val pinActionFocusRequester = remember { FocusRequester() }
+    val deletePinFocusRequester = remember { FocusRequester() }
+    val categoryFocusRequester = remember { FocusRequester() }
+    var restoreFocusTarget by remember { mutableStateOf<ParentalFocusTarget?>(null) }
+
+    LaunchedEffect(
+        isTv,
+        showSetPinDialog,
+        showVerifyPinDialog,
+        showCategorySheet,
+        showClearPinDialog,
+        restoreFocusTarget
+    ) {
+        val target = restoreFocusTarget
+        if (
+            isTv &&
+            target != null &&
+            !showSetPinDialog &&
+            !showVerifyPinDialog &&
+            !showCategorySheet &&
+            !showClearPinDialog
+        ) {
+            // The dismissed dialog/sheet remains in composition for one frame. Waiting avoids
+            // requesting focus from a node that has not yet re-entered the TV focus tree.
+            withFrameNanos { }
+            val requester = when (target) {
+                ParentalFocusTarget.CHILD_LOCK -> childLockFocusRequester
+                ParentalFocusTarget.PIN_ACTION -> pinActionFocusRequester
+                ParentalFocusTarget.DELETE_PIN -> deletePinFocusRequester
+                ParentalFocusTarget.CATEGORIES -> categoryFocusRequester
+            }
+            runCatching { requester.requestFocus() }
+            restoreFocusTarget = null
+        }
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
 
         // ── Child lock toggle ────────────────────────────────────────────────
+        val childLockInteractionSource = remember { MutableInteractionSource() }
+        val isChildLockFocused by childLockInteractionSource.collectIsFocusedAsState()
+        val childLockFocus = rememberTvFocusVisualState(
+            isFocused = isTv && isChildLockFocused,
+            defaultSurface = Color.Transparent,
+            focusedSurface = ImaxColors.SurfaceElevated
+        )
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .graphicsLayer {
+                    scaleX = childLockFocus.scale
+                    scaleY = childLockFocus.scale
+                    shadowElevation = childLockFocus.shadowElevation.toPx()
+                    spotShadowColor = childLockFocus.glowColor
+                    ambientShadowColor = childLockFocus.glowColor
+                }
                 .clip(RoundedCornerShape(10.dp))
-                .background(Color.Transparent)
-                .clickable {
+                .background(if (isTv) childLockFocus.backgroundColor else Color.Transparent)
+                .border(
+                    width = childLockFocus.borderWidth,
+                    color = childLockFocus.borderColor,
+                    shape = RoundedCornerShape(10.dp)
+                )
+                .then(
+                    if (isTv) Modifier.focusRequester(childLockFocusRequester) else Modifier
+                )
+                .clickable(
+                    interactionSource = childLockInteractionSource,
+                    indication = null
+                ) {
+                    restoreFocusTarget = ParentalFocusTarget.CHILD_LOCK
                     if (!isPinSet) {
                         // Must set PIN first
                         showSetPinDialog = true
@@ -103,19 +172,34 @@ fun ParentalControlSection(
             ParentalActionRow(
                 icon = Icons.Filled.Pin,
                 label = "PIN Değiştir",
-                onClick = { showSetPinDialog = true }
+                isTv = isTv,
+                focusRequester = pinActionFocusRequester,
+                onClick = {
+                    restoreFocusTarget = ParentalFocusTarget.PIN_ACTION
+                    showSetPinDialog = true
+                }
             )
             ParentalActionRow(
                 icon = Icons.Filled.DeleteForever,
                 label = "PIN'i Sil",
                 isDanger = true,
-                onClick = { showClearPinDialog = true }
+                isTv = isTv,
+                focusRequester = deletePinFocusRequester,
+                onClick = {
+                    restoreFocusTarget = ParentalFocusTarget.DELETE_PIN
+                    showClearPinDialog = true
+                }
             )
         } else {
             ParentalActionRow(
                 icon = Icons.Filled.Pin,
                 label = "PIN Belirle",
-                onClick = { showSetPinDialog = true }
+                isTv = isTv,
+                focusRequester = pinActionFocusRequester,
+                onClick = {
+                    restoreFocusTarget = ParentalFocusTarget.PIN_ACTION
+                    showSetPinDialog = true
+                }
             )
         }
 
@@ -125,7 +209,12 @@ fun ParentalControlSection(
             label = "İzin Verilen Kategoriler",
             subtitle = if (whitelistCategories.isEmpty()) "Hiçbiri seçilmedi"
             else whitelistCategories.joinToString(", "),
-            onClick = { showCategorySheet = true }
+            isTv = isTv,
+            focusRequester = categoryFocusRequester,
+            onClick = {
+                restoreFocusTarget = ParentalFocusTarget.CATEGORIES
+                showCategorySheet = true
+            }
         )
     }
 
@@ -133,6 +222,7 @@ fun ParentalControlSection(
 
     if (showSetPinDialog) {
         SetPinDialog(
+            isTv = isTv,
             onConfirm = { newPin ->
                 parentalControlManager.setPin(newPin)
                 refreshKey++
@@ -144,6 +234,7 @@ fun ParentalControlSection(
 
     if (showVerifyPinDialog) {
         VerifyPinDialog(
+            isTv = isTv,
             title = when (verifyPinPurpose) {
                 VerifyPurpose.TOGGLE_LOCK -> if (isChildLock) "Kilidi Kapatmak İçin PIN" else "Kilidi Açmak İçin PIN"
                 VerifyPurpose.CLEAR_PIN -> "PIN'i Silmek İçin Mevcut PIN"
@@ -158,6 +249,10 @@ fun ParentalControlSection(
                         }
                         VerifyPurpose.CLEAR_PIN -> {
                             parentalControlManager.clearPin()
+                            // Deleting the PIN removes the focused Delete row from composition.
+                            // Restore the replacement "Set PIN" action instead of requesting a
+                            // stale requester after the dialog closes.
+                            restoreFocusTarget = ParentalFocusTarget.PIN_ACTION
                             refreshKey++
                         }
                     }
@@ -169,6 +264,13 @@ fun ParentalControlSection(
     }
 
     if (showClearPinDialog) {
+        val cancelFocusRequester = remember { FocusRequester() }
+        LaunchedEffect(isTv) {
+            if (isTv) {
+                withFrameNanos { }
+                runCatching { cancelFocusRequester.requestFocus() }
+            }
+        }
         AlertDialog(
             onDismissRequest = { showClearPinDialog = false },
             icon = { Icon(Icons.Filled.Warning, contentDescription = null, tint = ImaxColors.Error) },
@@ -185,7 +287,10 @@ fun ParentalControlSection(
                 ) { Text("Evet, Sil") }
             },
             dismissButton = {
-                TextButton(onClick = { showClearPinDialog = false }) { Text("İptal") }
+                TextButton(
+                    onClick = { showClearPinDialog = false },
+                    modifier = Modifier.focusRequester(cancelFocusRequester)
+                ) { Text("İptal") }
             },
             containerColor = ImaxColors.Surface,
             titleContentColor = ImaxColors.TextPrimary,
@@ -195,6 +300,7 @@ fun ParentalControlSection(
 
     if (showCategorySheet) {
         CategoryWhitelistSheet(
+            isTv = isTv,
             whitelisted = whitelistCategories,
             onToggle = { cat, allowed ->
                 if (allowed) parentalControlManager.addToWhitelist(cat)
@@ -209,9 +315,12 @@ fun ParentalControlSection(
 // ─── PIN purpose enum ────────────────────────────────────────────────────────
 private enum class VerifyPurpose { TOGGLE_LOCK, CLEAR_PIN }
 
+private enum class ParentalFocusTarget { CHILD_LOCK, PIN_ACTION, DELETE_PIN, CATEGORIES }
+
 // ─── Set PIN Dialog ──────────────────────────────────────────────────────────
 @Composable
 private fun SetPinDialog(
+    isTv: Boolean,
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -284,7 +393,7 @@ private fun SetPinDialog(
             }
         }
     }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(isTv) {
         androidx.compose.runtime.withFrameNanos { }
         runCatching { focusRequester.requestFocus() }
     }
@@ -293,12 +402,14 @@ private fun SetPinDialog(
 // ─── Verify PIN Dialog ───────────────────────────────────────────────────────
 @Composable
 private fun VerifyPinDialog(
+    isTv: Boolean,
     title: String,
     onVerify: (String) -> Boolean,
     onDismiss: () -> Unit
 ) {
     var pin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf(false) }
+    val pinFocusRequester = remember { FocusRequester() }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -326,7 +437,9 @@ private fun VerifyPinDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                     singleLine = true,
                     isError = error,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(pinFocusRequester),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = ImaxColors.Primary,
                         errorBorderColor = ImaxColors.Error
@@ -352,6 +465,12 @@ private fun VerifyPinDialog(
             }
         }
     }
+    LaunchedEffect(isTv) {
+        if (isTv) {
+            withFrameNanos { }
+            runCatching { pinFocusRequester.requestFocus() }
+        }
+    }
 }
 
 // ─── Category Whitelist Bottom Sheet ─────────────────────────────────────────
@@ -359,18 +478,28 @@ private val DEFAULT_CATEGORIES = listOf(
     "Haber", "Spor", "Belgesel", "Çocuk", "Eğitim", "Müzik", "Film", "Dizi", "Genel"
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
 private fun CategoryWhitelistSheet(
+    isTv: Boolean,
     whitelisted: Set<String>,
     onToggle: (String, Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = ImaxColors.Surface,
-        tonalElevation = 8.dp
-    ) {
+    val categoryRequesters = remember {
+        DEFAULT_CATEGORIES.associateWith { FocusRequester() }
+    }
+
+    LaunchedEffect(isTv) {
+        if (isTv) {
+            withFrameNanos { }
+            categoryRequesters[DEFAULT_CATEGORIES.firstOrNull()]?.let { requester ->
+                runCatching { requester.requestFocus() }
+            }
+        }
+    }
+
+    val categoryContent: @Composable () -> Unit = {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -387,13 +516,49 @@ private fun CategoryWhitelistSheet(
                 color = ImaxColors.TextTertiary,
                 modifier = Modifier.padding(top = 4.dp, bottom = 12.dp)
             )
-            DEFAULT_CATEGORIES.forEach { cat ->
+            DEFAULT_CATEGORIES.forEachIndexed { index, cat ->
                 val isAllowed = whitelisted.contains(cat.lowercase())
+                val interactionSource = remember(cat) { MutableInteractionSource() }
+                val isFocused by interactionSource.collectIsFocusedAsState()
+                val focusState = rememberTvFocusVisualState(
+                    isFocused = isTv && isFocused,
+                    selectedSurface = ImaxColors.Primary.copy(alpha = 0.12f),
+                    focusedSurface = ImaxColors.SurfaceElevated
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .graphicsLayer {
+                            scaleX = focusState.scale
+                            scaleY = focusState.scale
+                        }
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable { onToggle(cat, !isAllowed) }
+                        .background(if (isTv) focusState.backgroundColor else Color.Transparent)
+                        .border(
+                            width = focusState.borderWidth,
+                            color = focusState.borderColor,
+                            shape = RoundedCornerShape(8.dp)
+                        )
+                        .then(
+                            if (isTv) {
+                                Modifier
+                                    .focusRequester(categoryRequesters.getValue(cat))
+                                    .focusProperties {
+                                        up = DEFAULT_CATEGORIES.getOrNull(index - 1)
+                                            ?.let(categoryRequesters::getValue)
+                                            ?: FocusRequester.Cancel
+                                        down = DEFAULT_CATEGORIES.getOrNull(index + 1)
+                                            ?.let(categoryRequesters::getValue)
+                                            ?: FocusRequester.Cancel
+                                    }
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .clickable(
+                            interactionSource = interactionSource,
+                            indication = null
+                        ) { onToggle(cat, !isAllowed) }
                         .padding(horizontal = 8.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -401,11 +566,38 @@ private fun CategoryWhitelistSheet(
                     Text(cat, style = MaterialTheme.typography.bodyMedium, color = ImaxColors.TextPrimary)
                     Checkbox(
                         checked = isAllowed,
-                        onCheckedChange = { onToggle(cat, it) },
+                        // The row is the one focusable D-pad target. Keeping the checkbox
+                        // passive prevents a duplicate, visually ambiguous focus stop.
+                        onCheckedChange = null,
                         colors = CheckboxDefaults.colors(checkedColor = ImaxColors.Primary)
                     )
                 }
             }
+        }
+    }
+
+    if (isTv) {
+        // A TV dialog isolates focus from the side drawer. A bottom sheet is retained for
+        // touch devices, where its gesture behaviour is expected.
+        Dialog(onDismissRequest = onDismiss) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth(0.82f)
+                    .widthIn(max = 760.dp),
+                shape = RoundedCornerShape(24.dp),
+                color = ImaxColors.Surface,
+                tonalElevation = 8.dp
+            ) {
+                categoryContent()
+            }
+        }
+    } else {
+        ModalBottomSheet(
+            onDismissRequest = onDismiss,
+            containerColor = ImaxColors.Surface,
+            tonalElevation = 8.dp
+        ) {
+            categoryContent()
         }
     }
 }
@@ -417,14 +609,43 @@ private fun ParentalActionRow(
     label: String,
     subtitle: String? = null,
     isDanger: Boolean = false,
+    isTv: Boolean,
+    focusRequester: FocusRequester? = null,
     onClick: () -> Unit
 ) {
     val tint = if (isDanger) ImaxColors.Error else ImaxColors.TextPrimary
+    val interactionSource = remember(label) { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val focusState = rememberTvFocusVisualState(
+        isFocused = isTv && isFocused,
+        defaultSurface = Color.Transparent,
+        focusedSurface = ImaxColors.SurfaceElevated
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = focusState.scale
+                scaleY = focusState.scale
+                shadowElevation = focusState.shadowElevation.toPx()
+                spotShadowColor = focusState.glowColor
+                ambientShadowColor = focusState.glowColor
+            }
             .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
+            .background(if (isTv) focusState.backgroundColor else Color.Transparent)
+            .border(
+                width = focusState.borderWidth,
+                color = focusState.borderColor,
+                shape = RoundedCornerShape(10.dp)
+            )
+            .then(
+                if (isTv && focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
             .padding(horizontal = 4.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

@@ -132,10 +132,16 @@ private fun TvMoviesContent(
         state.movies.filter { it.categoryName == state.selectedCategory }
     else state.movies
     val firstMovieFocusRequester = remember(displayMovies.firstOrNull()?.id) { FocusRequester() }
+    var hasRequestedInitialFocus by remember { mutableStateOf(false) }
 
-    LaunchedEffect(state.selectedCategory, displayMovies.firstOrNull()?.id) {
+    // Category changes are initiated from the focused category item. Requesting focus again
+    // here used to pull focus back to "All" every time a user chose a category or the grid
+    // refreshed. Only establish the entry focus once, after the first composed frame.
+    LaunchedEffect(state.isLoading) {
+        if (hasRequestedInitialFocus || state.isLoading) return@LaunchedEffect
         withFrameNanos { }
         allCategoryFocusRequester.requestFocusSafely()
+        hasRequestedInitialFocus = true
     }
 
     Row(modifier = Modifier.fillMaxSize()) {

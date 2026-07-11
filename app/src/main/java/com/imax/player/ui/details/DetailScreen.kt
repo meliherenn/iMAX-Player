@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -320,12 +321,20 @@ fun DetailScreen(
     }
 
     if (state.isLoading) {
-        LoadingScreen()
+        if (isTv) {
+            TvDetailLoadingState(onBack = onBack)
+        } else {
+            LoadingScreen()
+        }
         return
     }
 
     if (isTv) {
-        TvDetailContent(state, viewModel, onBack, onPlay)
+        if (state.movie == null && state.series == null) {
+            TvDetailUnavailableState(onBack = onBack)
+        } else {
+            TvDetailContent(state, viewModel, onBack, onPlay)
+        }
     } else {
         MobileDetailContent(state, viewModel, onBack, onPlay)
     }
@@ -357,6 +366,18 @@ private fun TvDetailContent(
     val onArtworkError: () -> Unit = { movie?.id?.let(viewModel::repairMovieArtwork) }
     val dimens = LocalImaxDimens.current
     val scrollState = rememberScrollState()
+    val backFocusRequester = remember { FocusRequester() }
+    val hasPlayableAction = movie?.streamUrl?.isNotBlank() == true ||
+        (state.resumeEpisode ?: state.episodes.firstOrNull())?.streamUrl?.isNotBlank() == true
+    var hasRequestedBackFallback by remember(movie?.id, series?.id) { mutableStateOf(false) }
+
+    LaunchedEffect(hasPlayableAction, movie?.id, series?.id) {
+        if (!hasPlayableAction && !hasRequestedBackFallback) {
+            withFrameNanos { }
+            runCatching { backFocusRequester.requestFocus() }
+            hasRequestedBackFallback = true
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         // Backdrop
@@ -374,9 +395,10 @@ private fun TvDetailContent(
 
         Column(modifier = Modifier.fillMaxSize().verticalScroll(scrollState).padding(dimens.screenPadding)) {
             // Back button
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = ImaxColors.TextPrimary)
-            }
+            TvDetailBackButton(
+                onBack = onBack,
+                focusRequester = backFocusRequester
+            )
             Spacer(modifier = Modifier.height(8.dp))
 
             Row(modifier = Modifier.fillMaxWidth()) {
@@ -451,6 +473,106 @@ private fun TvDetailContent(
             }
             Spacer(modifier = Modifier.height(32.dp))
         }
+    }
+}
+
+@Composable
+private fun TvDetailLoadingState(onBack: () -> Unit) {
+    val backFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        runCatching { backFocusRequester.requestFocus() }
+    }
+
+    Box(modifier = Modifier.fillMaxSize().padding(32.dp)) {
+        TvDetailBackButton(
+            onBack = onBack,
+            focusRequester = backFocusRequester
+        )
+        Column(
+            modifier = Modifier.align(Alignment.Center),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            CircularProgressIndicator(color = ImaxColors.Primary)
+            Text(
+                text = stringResource(R.string.loading),
+                style = MaterialTheme.typography.titleLarge,
+                color = ImaxColors.TextPrimary
+            )
+        }
+    }
+}
+
+@Composable
+private fun TvDetailUnavailableState(onBack: () -> Unit) {
+    val backFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        runCatching { backFocusRequester.requestFocus() }
+    }
+
+    Box(modifier = Modifier.fillMaxSize().padding(32.dp)) {
+        TvDetailBackButton(
+            onBack = onBack,
+            focusRequester = backFocusRequester
+        )
+        Column(
+            modifier = Modifier.align(Alignment.Center),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.ErrorOutline,
+                contentDescription = null,
+                tint = ImaxColors.Error,
+                modifier = Modifier.size(48.dp)
+            )
+            Text(
+                text = stringResource(R.string.no_content),
+                style = MaterialTheme.typography.titleLarge,
+                color = ImaxColors.TextPrimary
+            )
+        }
+    }
+}
+
+@Composable
+private fun TvDetailBackButton(
+    onBack: () -> Unit,
+    focusRequester: FocusRequester,
+    modifier: Modifier = Modifier
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val shape = CircleShape
+
+    IconButton(
+        onClick = onBack,
+        modifier = modifier
+            .focusRequester(focusRequester)
+            .graphicsLayer {
+                scaleX = if (isFocused) 1.12f else 1f
+                scaleY = if (isFocused) 1.12f else 1f
+                shadowElevation = if (isFocused) 16.dp.toPx() else 0f
+                this.shape = shape
+                clip = false
+            }
+            .clip(shape)
+            .background(if (isFocused) ImaxColors.SurfaceElevated else ImaxColors.Surface.copy(alpha = 0.76f))
+            .border(
+                width = if (isFocused) 3.dp else 1.dp,
+                color = if (isFocused) ImaxColors.FocusBorder else ImaxColors.CardBorder,
+                shape = shape
+            )
+            .onFocusChanged { isFocused = it.isFocused }
+    ) {
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+            contentDescription = "Back",
+            tint = if (isFocused) Color.White else ImaxColors.TextPrimary
+        )
     }
 }
 
@@ -876,15 +998,22 @@ private fun DetailActionButtons(
     val hasMoviePlayback = movie?.streamUrl?.isNotBlank() == true
     val hasSeriesPlayback = resumeEpisode?.streamUrl?.isNotBlank() == true
     val primaryActionFocusRequester = remember(isTv, movie?.id, series?.id) { FocusRequester() }
+    var hasRequestedInitialTvFocus by remember(isTv, movie?.id, series?.id) {
+        mutableStateOf(false)
+    }
 
     val canFocusPrimaryAction = isTv && (hasMoviePlayback || hasSeriesPlayback)
 
     LaunchedEffect(canFocusPrimaryAction, movie?.id, series?.id, resumeEpisode?.id) {
-        if (canFocusPrimaryAction) {
+        // Episode loading, season selection and metadata enrichment all update this state.
+        // Re-requesting the play button on each update pulled focus away from a selected
+        // season/episode. Request it only when the detail screen first becomes playable.
+        if (canFocusPrimaryAction && !hasRequestedInitialTvFocus) {
             androidx.compose.runtime.withFrameNanos { }
             runCatching {
                 primaryActionFocusRequester.requestFocus()
             }
+            hasRequestedInitialTvFocus = true
         }
     }
 

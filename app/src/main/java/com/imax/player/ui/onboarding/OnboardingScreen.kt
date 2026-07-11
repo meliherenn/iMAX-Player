@@ -64,6 +64,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -77,6 +78,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -598,16 +600,64 @@ private fun TvOnboardingContent(
     onPlaylistSelected: () -> Unit
 ) {
     val addPlaylistFocusRequester = remember { FocusRequester() }
-    val firstPlaylistFocusRequester = remember { FocusRequester() }
+    val playlistIds = remember(state.playlists) { state.playlists.map(Playlist::id) }
+    val playlistFocusRequesters = remember(playlistIds) {
+        playlistIds.associateWith { FocusRequester() }
+    }
     var editingPlaylist by remember { mutableStateOf<Playlist?>(null) }
+    var hasRequestedEntryFocus by remember { mutableStateOf(false) }
+    var waitingToRestoreFocus by remember { mutableStateOf(false) }
+    var restorePlaylistFocusId by remember { mutableStateOf<Long?>(null) }
+    var deletedPlaylistIdAwaitingFocus by remember { mutableStateOf<Long?>(null) }
 
-    LaunchedEffect(state.showAddDialog, editingPlaylist, state.isSyncing, state.isLoading, state.playlists.size, state.pairingCode) {
-        if (!state.showAddDialog && editingPlaylist == null && !state.isSyncing && !state.isLoading && state.pairingCode == null) {
+    LaunchedEffect(
+        state.showAddDialog,
+        editingPlaylist?.id,
+        state.isSyncing,
+        state.isLoading,
+        state.pairingCode,
+        playlistIds,
+        waitingToRestoreFocus,
+        restorePlaylistFocusId
+    ) {
+        val modalOrBlockingState =
+            state.showAddDialog || editingPlaylist != null || state.isSyncing || state.pairingCode != null
+
+        if (modalOrBlockingState) {
+            waitingToRestoreFocus = true
+        } else if (!state.isLoading && (!hasRequestedEntryFocus || waitingToRestoreFocus)) {
+            // Playlist/EPG flows continue to update after entry. Focusing the first card on
+            // each update used to pull focus away from Edit/Delete controls, so only enter once
+            // and restore once after a modal or blocking sync state has gone away.
+            withFrameNanos { }
             if (state.playlists.isNotEmpty()) {
-                firstPlaylistFocusRequester.requestFocusSafely("TV onboarding first saved playlist")
+                val targetId = restorePlaylistFocusId?.takeIf { it in playlistFocusRequesters }
+                    ?: state.playlists.first().id
+                playlistFocusRequesters[targetId]
+                    ?.requestFocusSafely("TV onboarding playlist $targetId")
             } else {
                 addPlaylistFocusRequester.requestFocusSafely("TV onboarding add source card")
             }
+            hasRequestedEntryFocus = true
+            waitingToRestoreFocus = false
+            restorePlaylistFocusId = null
+        }
+    }
+
+    LaunchedEffect(deletedPlaylistIdAwaitingFocus, playlistIds) {
+        val deletedPlaylistId = deletedPlaylistIdAwaitingFocus ?: return@LaunchedEffect
+        if (deletedPlaylistId !in playlistFocusRequesters) {
+            // The focused delete action is removed with its row. Wait until the replacement
+            // row/add card has entered composition, then move focus to a live target.
+            withFrameNanos { }
+            val replacementId = state.playlists.firstOrNull()?.id
+            if (replacementId != null) {
+                playlistFocusRequesters[replacementId]
+                    ?.requestFocusSafely("TV onboarding playlist after delete $replacementId")
+            } else {
+                addPlaylistFocusRequester.requestFocusSafely("TV onboarding add source after delete")
+            }
+            deletedPlaylistIdAwaitingFocus = null
         }
     }
 
@@ -690,17 +740,21 @@ private fun TvOnboardingContent(
                     contentPadding = PaddingValues(start = 72.dp, end = 72.dp, bottom = 24.dp)
                 ) {
                     items(state.playlists, key = { it.id }) { playlist ->
-                        val playlistModifier = if (playlist.id == state.playlists.firstOrNull()?.id) {
-                            Modifier.focusRequester(firstPlaylistFocusRequester)
-                        } else {
-                            Modifier
-                        }
+                        val playlistModifier = playlistFocusRequesters[playlist.id]
+                            ?.let { requester -> Modifier.focusRequester(requester) }
+                            ?: Modifier
                         TvPlaylistRow(
                             playlist = playlist,
                             modifier = playlistModifier,
                             onSelect = { viewModel.selectPlaylist(playlist, onPlaylistSelected) },
-                            onEdit = { editingPlaylist = playlist },
-                            onDelete = { viewModel.deletePlaylist(playlist) }
+                            onEdit = {
+                                restorePlaylistFocusId = playlist.id
+                                editingPlaylist = playlist
+                            },
+                            onDelete = {
+                                deletedPlaylistIdAwaitingFocus = playlist.id
+                                viewModel.deletePlaylist(playlist)
+                            }
                         )
                     }
                 }
@@ -1949,11 +2003,13 @@ private fun TvAddPlaylistDialog(
     }
 
     LaunchedEffect(Unit) {
+        withFrameNanos { }
         typeFocusRequester.requestFocusSafely("TV add playlist dialog provider type")
     }
 
     LaunchedEffect(selectedType, shouldMoveFocusToForm) {
         if (shouldMoveFocusToForm) {
+            withFrameNanos { }
             nameFocusRequester.requestFocusSafely("TV add playlist dialog form")
             shouldMoveFocusToForm = false
         }
@@ -2653,32 +2709,56 @@ private fun TvInlineHint(
 
 @Composable
 private fun TvSyncingOverlay(message: String) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.55f)),
-        contentAlignment = Alignment.Center
+    val overlayFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        overlayFocusRequester.requestFocusSafely("TV playlist sync overlay")
+    }
+
+    // A real dialog places the blocking state in its own focus window. Keeping this as an
+    // in-tree overlay allowed the drawer's preview handler to see Menu before the overlay,
+    // which could open navigation behind an active playlist sync.
+    Dialog(
+        onDismissRequest = {},
+        properties = DialogProperties(
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false,
+            usePlatformDefaultWidth = false
+        )
     ) {
-        Surface(
-            shape = RoundedCornerShape(28.dp),
-            color = ImaxColors.Surface
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.55f))
+                .focusRequester(overlayFocusRequester)
+                .focusable()
+                // Sync has no actionable controls. Consume both key phases so no remote key
+                // leaks to the obscured drawer/content while the source is being updated.
+                .onPreviewKeyEvent { true },
+            contentAlignment = Alignment.Center
         ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 32.dp, vertical = 28.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = ImaxColors.Surface
             ) {
-                CircularProgressIndicator(color = ImaxColors.Primary)
-                Text(
-                    text = "Preparing playlist",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = ImaxColors.TextPrimary
-                )
-                Text(
-                    text = message,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = ImaxColors.TextSecondary
-                )
+                Column(
+                    modifier = Modifier.padding(horizontal = 32.dp, vertical = 28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    CircularProgressIndicator(color = ImaxColors.Primary)
+                    Text(
+                        text = "Preparing playlist",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = ImaxColors.TextPrimary
+                    )
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = ImaxColors.TextSecondary
+                    )
+                }
             }
         }
     }
@@ -2818,6 +2898,7 @@ private fun TvQrPairingDialog(
     val closeFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
+        withFrameNanos { }
         closeFocusRequester.requestFocusSafely("TV QR pairing dialog close button")
     }
 

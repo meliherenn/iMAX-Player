@@ -38,4 +38,17 @@ class TvGuideLayoutTest {
 
         assertThat(guideProgramLayout(program, 2_000L, 3_000L)).isNull()
     }
+
+    @Test
+    fun `program focus key stays stable for an unchanged guide cell`() {
+        val program = EpgProgram(
+            channelId = "synthetic",
+            title = "Program",
+            startTime = 60_000L,
+            endTime = 120_000L
+        )
+
+        assertThat(guideProgramStableKey(channelId = 42L, program = program))
+            .isEqualTo("42:60000:120000:Program")
+    }
 }

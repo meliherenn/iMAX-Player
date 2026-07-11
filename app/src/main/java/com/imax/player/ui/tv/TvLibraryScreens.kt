@@ -47,14 +47,18 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -185,6 +189,44 @@ fun TvContinueWatchingScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     var isDrawerExpanded by remember { mutableStateOf(false) }
     var showClearHistoryDialog by remember { mutableStateOf(false) }
+    val clearHistoryFocusRequester = remember { FocusRequester() }
+    val clearHistoryDialogCancelRequester = remember { FocusRequester() }
+    var wasClearHistoryDialogVisible by remember { mutableStateOf(false) }
+    var focusDrawerAfterClearingHistory by remember { mutableStateOf(false) }
+
+    LaunchedEffect(showClearHistoryDialog, focusDrawerAfterClearingHistory) {
+        when {
+            showClearHistoryDialog -> {
+                wasClearHistoryDialogVisible = true
+                withFrameNanos { }
+                clearHistoryDialogCancelRequester.requestFocusSafely()
+            }
+
+            wasClearHistoryDialogVisible -> {
+                // Clearing the final history item removes this requester from composition.
+                // Let the empty state recover focus through the drawer instead of asking a
+                // detached target for focus on the next frame.
+                if (!focusDrawerAfterClearingHistory) {
+                    withFrameNanos { }
+                    clearHistoryFocusRequester.requestFocusSafely()
+                }
+                wasClearHistoryDialogVisible = false
+            }
+        }
+    }
+
+    LaunchedEffect(state.isLoading, state.items.isEmpty(), focusDrawerAfterClearingHistory) {
+        if (
+            focusDrawerAfterClearingHistory &&
+            !state.isLoading &&
+            state.items.isEmpty()
+        ) {
+            // There is no remaining history card to own focus. Open the existing navigation
+            // shell, whose selected item is a stable fallback focus target.
+            isDrawerExpanded = true
+            focusDrawerAfterClearingHistory = false
+        }
+    }
 
     ImaxDrawer(
         isExpanded = isDrawerExpanded,
@@ -200,7 +242,8 @@ fun TvContinueWatchingScreen(
                 state = state,
                 onResume = onResume,
                 onOpenDetail = onOpenDetail,
-                onClearHistory = { showClearHistoryDialog = true }
+                onClearHistory = { showClearHistoryDialog = true },
+                clearHistoryFocusRequester = clearHistoryFocusRequester
             )
         }
     }
@@ -220,6 +263,7 @@ fun TvContinueWatchingScreen(
                 TextButton(
                     onClick = {
                         showClearHistoryDialog = false
+                        focusDrawerAfterClearingHistory = true
                         viewModel.clearWatchHistory()
                     },
                     colors = ButtonDefaults.textButtonColors(contentColor = ImaxColors.Error)
@@ -228,7 +272,10 @@ fun TvContinueWatchingScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showClearHistoryDialog = false }) {
+                TextButton(
+                    onClick = { showClearHistoryDialog = false },
+                    modifier = Modifier.focusRequester(clearHistoryDialogCancelRequester)
+                ) {
                     Text(stringResource(R.string.cancel))
                 }
             },
@@ -244,13 +291,24 @@ private fun TvContinueWatchingContent(
     state: TvContinueWatchingState,
     onResume: (WatchHistoryItem) -> Unit,
     onOpenDetail: (Long, String) -> Unit,
-    onClearHistory: () -> Unit
+    onClearHistory: () -> Unit,
+    clearHistoryFocusRequester: FocusRequester
 ) {
     val dimens = LocalImaxDimens.current
     val featured = state.items.firstOrNull()
     val movies = state.items.filter { it.contentType == ContentType.MOVIE }
     val series = state.items.filter { it.contentType == ContentType.SERIES }
     val live = state.items.filter { it.contentType == ContentType.LIVE }
+    val resumeFocusRequester = remember { FocusRequester() }
+    var hasRequestedInitialFocus by remember { mutableStateOf(false) }
+
+    LaunchedEffect(featured?.id) {
+        if (featured != null && !hasRequestedInitialFocus) {
+            withFrameNanos { }
+            resumeFocusRequester.requestFocusSafely()
+            hasRequestedInitialFocus = true
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -274,6 +332,7 @@ private fun TvContinueWatchingContent(
                 text = stringResource(R.string.action_clear_watch_history),
                 icon = Icons.Filled.Delete,
                 isTv = true,
+                focusRequester = clearHistoryFocusRequester,
                 onClick = onClearHistory
             )
         }
@@ -283,6 +342,7 @@ private fun TvContinueWatchingContent(
             TvContinueWatchingHero(
                 item = featured,
                 onResume = { onResume(featured) },
+                primaryFocusRequester = resumeFocusRequester,
                 onOpenDetail = {
                     if (featured.contentType != ContentType.LIVE) {
                         onOpenDetail(featured.contentId, featured.contentType.name)
@@ -320,7 +380,8 @@ private fun TvContinueWatchingContent(
 private fun TvContinueWatchingHero(
     item: WatchHistoryItem,
     onResume: () -> Unit,
-    onOpenDetail: () -> Unit
+    onOpenDetail: () -> Unit,
+    primaryFocusRequester: FocusRequester
 ) {
     val dimens = LocalImaxDimens.current
     val title = item.seriesName.ifBlank { item.title }
@@ -417,7 +478,8 @@ private fun TvContinueWatchingHero(
                     text = stringResource(R.string.action_resume),
                     icon = Icons.Filled.PlayArrow,
                     onClick = onResume,
-                    isTv = true
+                    isTv = true,
+                    focusRequester = primaryFocusRequester
                 )
                 if (item.contentType != ContentType.LIVE) {
                     ImaxOutlinedButton(
@@ -669,6 +731,24 @@ private fun TvFavoritesContent(
     onPlayChannel: (String, String, Long, String?) -> Unit
 ) {
     val dimens = LocalImaxDimens.current
+    val initialFocusRequester = remember { FocusRequester() }
+    var hasRequestedInitialFocus by remember { mutableStateOf(false) }
+    val initialFocusKey = remember(state.movies, state.series, state.channels) {
+        when {
+            state.movies.isNotEmpty() -> "movie-${state.movies.first().id}"
+            state.series.isNotEmpty() -> "series-${state.series.first().id}"
+            state.channels.isNotEmpty() -> "channel-${state.channels.first().id}"
+            else -> null
+        }
+    }
+
+    LaunchedEffect(initialFocusKey) {
+        if (initialFocusKey != null && !hasRequestedInitialFocus) {
+            withFrameNanos { }
+            initialFocusRequester.requestFocusSafely()
+            hasRequestedInitialFocus = true
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -683,7 +763,12 @@ private fun TvFavoritesContent(
             TvMovieRail(
                 title = stringResource(R.string.nav_movies),
                 movies = state.movies,
-                onMovieClick = onMovieClick
+                onMovieClick = onMovieClick,
+                firstItemFocusRequester = if (initialFocusKey == "movie-${state.movies.first().id}") {
+                    initialFocusRequester
+                } else {
+                    null
+                }
             )
         }
 
@@ -691,7 +776,12 @@ private fun TvFavoritesContent(
             TvSeriesRail(
                 title = stringResource(R.string.nav_series),
                 series = state.series,
-                onSeriesClick = onSeriesClick
+                onSeriesClick = onSeriesClick,
+                firstItemFocusRequester = if (initialFocusKey == "series-${state.series.first().id}") {
+                    initialFocusRequester
+                } else {
+                    null
+                }
             )
         }
 
@@ -711,6 +801,11 @@ private fun TvFavoritesContent(
                 items(state.channels, key = { it.id }) { channel ->
                     TvFavoriteChannelCard(
                         channel = channel,
+                        modifier = if (initialFocusKey == "channel-${channel.id}") {
+                            Modifier.focusRequester(initialFocusRequester)
+                        } else {
+                            Modifier
+                        },
                         onClick = {
                             onPlayChannel(
                                 channel.streamUrl,
@@ -813,7 +908,8 @@ private fun TvStatCard(
 private fun TvMovieRail(
     title: String,
     movies: List<Movie>,
-    onMovieClick: (Long) -> Unit
+    onMovieClick: (Long) -> Unit,
+    firstItemFocusRequester: FocusRequester? = null
 ) {
     val dimens = LocalImaxDimens.current
 
@@ -836,6 +932,11 @@ private fun TvMovieRail(
                 rating = movie.rating,
                 year = movie.year,
                 isTv = true,
+                modifier = if (movie.id == movies.firstOrNull()?.id && firstItemFocusRequester != null) {
+                    Modifier.focusRequester(firstItemFocusRequester)
+                } else {
+                    Modifier
+                },
                 onClick = { onMovieClick(movie.id) }
             )
         }
@@ -847,7 +948,8 @@ private fun TvMovieRail(
 private fun TvSeriesRail(
     title: String,
     series: List<Series>,
-    onSeriesClick: (Long) -> Unit
+    onSeriesClick: (Long) -> Unit,
+    firstItemFocusRequester: FocusRequester? = null
 ) {
     val dimens = LocalImaxDimens.current
 
@@ -870,6 +972,11 @@ private fun TvSeriesRail(
                 rating = item.rating,
                 year = item.year,
                 isTv = true,
+                modifier = if (item.id == series.firstOrNull()?.id && firstItemFocusRequester != null) {
+                    Modifier.focusRequester(firstItemFocusRequester)
+                } else {
+                    Modifier
+                },
                 onClick = { onSeriesClick(item.id) }
             )
         }
@@ -880,6 +987,7 @@ private fun TvSeriesRail(
 @Composable
 private fun TvFavoriteChannelCard(
     channel: Channel,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     val dimens = LocalImaxDimens.current
@@ -899,7 +1007,7 @@ private fun TvFavoriteChannelCard(
     val backgroundColor by animateColorAsState(targetValue = tvFocusState.backgroundColor, animationSpec = tween(180), label = "fcBackground")
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .width(170.dp)
             .graphicsLayer {
                 scaleX = scale
@@ -1014,4 +1122,8 @@ private fun continueWatchingProgressLabel(item: WatchHistoryItem): String {
     } else {
         ""
     }
+}
+
+private fun FocusRequester.requestFocusSafely() {
+    runCatching { requestFocus() }
 }

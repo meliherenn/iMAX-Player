@@ -8,7 +8,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -65,10 +64,29 @@ import com.imax.player.ui.tv.TvSeriesScreen
 import com.imax.player.ui.tv.TvSettingsScreen
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
+import kotlinx.coroutines.android.awaitFrame
 import timber.log.Timber
 
 private const val TV_STARTUP = "tv_startup"
 private const val TV_NAV_LOG_TAG = "TvNavGraph"
+
+/**
+ * Drawer actions are only allowed to target static TV destinations. Treating an arbitrary string
+ * as a route lets a stale focus callback or a duplicated key event create an invalid navigation
+ * request. The drawer's "exit playlist" action intentionally resolves to the playlist screen.
+ */
+internal fun resolveTvTopLevelDestination(route: String): String? = when (route) {
+    Routes.EXIT -> Routes.PLAYLISTS
+    in Routes.TV_TOP_LEVEL_DESTINATIONS -> route
+    else -> null
+}
+
+internal fun shouldNavigateToTvTopLevel(
+    requestedRoute: String,
+    currentDestinationRoute: String?
+): Boolean = resolveTvTopLevelDestination(requestedRoute)
+    ?.let { destination -> destination != currentDestinationRoute }
+    ?: false
 
 @Composable
 fun TvNavGraph(
@@ -82,21 +100,44 @@ fun TvNavGraph(
         navController.previousBackStackEntry == null
     var showExitDialog by rememberSaveable { mutableStateOf(false) }
 
-    val navigateToTopLevel: (String) -> Unit = { route ->
-        when (route) {
-            Routes.EXIT,
-            Routes.PLAYLISTS -> {
+    val navigateToTopLevel: (String) -> Unit = { requestedRoute ->
+        val destination = resolveTvTopLevelDestination(requestedRoute)
+        when {
+            destination == null -> {
+                Timber.tag(TV_NAV_LOG_TAG).w(
+                    "Ignoring invalid TV top-level navigation target: %s",
+                    requestedRoute
+                )
+            }
+
+            !shouldNavigateToTvTopLevel(requestedRoute, currentRoute) -> {
+                Timber.tag(TV_NAV_LOG_TAG).d(
+                    "Ignoring duplicate TV top-level navigation target: %s",
+                    destination
+                )
+            }
+
+            destination == Routes.PLAYLISTS -> {
                 navController.navigate(Routes.PLAYLISTS) {
                     popUpTo(0) { inclusive = true }
                 }
             }
 
             else -> {
-                navController.navigate(route) {
+                navController.navigate(destination) {
                     popUpTo(Routes.HOME) { saveState = true }
                     launchSingleTop = true
                     restoreState = true
                 }
+            }
+        }
+    }
+
+    val popBackOrResetToHome: () -> Unit = {
+        if (!navController.popBackStack()) {
+            navController.navigate(Routes.HOME) {
+                popUpTo(0) { inclusive = true }
+                launchSingleTop = true
             }
         }
     }
@@ -266,7 +307,7 @@ fun TvNavGraph(
             TvDetailScreen(
                 contentId = backStackEntry.arguments?.getLong("contentId") ?: 0L,
                 contentType = backStackEntry.arguments?.getString("contentType").orEmpty(),
-                onBack = { navController.popBackStack() },
+                onBack = popBackOrResetToHome,
                 onPlay = { url, title, id, type, startPos ->
                     navController.navigate(Routes.player(url, title, id, type, startPos))
                 }
@@ -296,9 +337,7 @@ fun TvNavGraph(
                 startPosition = backStackEntry.arguments?.getLong("startPos") ?: 0L,
                 groupContext = decodedGroup,
                 onBack = {
-                    if (!navController.popBackStack()) {
-                        navigateToTopLevel(Routes.HOME)
-                    }
+                    popBackOrResetToHome()
                 }
             )
         }
@@ -336,7 +375,10 @@ private fun TvExitConfirmationDialog(
 ) {
     val cancelFocusRequester = remember { FocusRequester() }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(cancelFocusRequester) {
+        // The dialog's focus target is attached during apply; wait for the next frame before
+        // requesting it so a fast route change cannot hit an uninitialized FocusRequester.
+        awaitFrame()
         runCatching { cancelFocusRequester.requestFocus() }
             .onFailure { error ->
                 Timber.tag(TV_NAV_LOG_TAG).w(error, "Unable to focus TV exit dialog cancel button")
@@ -455,7 +497,6 @@ private fun TvExitDialogButton(
             .background(backgroundColor)
             .border(2.dp, borderColor, shape)
             .onFocusChanged { isFocused = it.isFocused }
-            .focusable()
             .clickable(onClick = onClick)
             .padding(vertical = 18.dp),
         contentAlignment = Alignment.Center

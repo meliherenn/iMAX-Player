@@ -23,6 +23,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -108,6 +110,28 @@ private fun TvHomeContent(
     }
     val favoriteMovies = remember(state.favoriteMovies) { state.favoriteMovies.take(18) }
     val recentChannels = remember(state.recentChannels) { state.recentChannels.take(16) }
+    val initialContentFocusRequester = remember { FocusRequester() }
+    var hasRequestedInitialContentFocus by remember { mutableStateOf(false) }
+    val initialContentFocusKey = remember(
+        state.continueWatching,
+        latestMovies,
+        latestSeries,
+        recentChannels,
+        favoriteMovies
+    ) {
+        when {
+            state.continueWatching.isNotEmpty() -> {
+                val item = state.continueWatching.first()
+                "continue-${item.contentType.name}-${item.id}"
+            }
+
+            latestMovies.isNotEmpty() -> "movie-${latestMovies.first().id}"
+            latestSeries.isNotEmpty() -> "series-${latestSeries.first().id}"
+            recentChannels.isNotEmpty() -> "channel-${recentChannels.first().id}"
+            favoriteMovies.isNotEmpty() -> "favorite-${favoriteMovies.first().id}"
+            else -> null
+        }
+    }
     val hasVisibleContent = remember(
         state.continueWatching,
         latestMovies,
@@ -138,6 +162,16 @@ private fun TvHomeContent(
             withFrameNanos {
                 showBackdrop = true
             }
+        }
+    }
+
+    // The collapsed drawer deliberately does not take entry focus. Give each populated TV
+    // home state one stable content target, but never re-request it for later flow updates.
+    LaunchedEffect(initialContentFocusKey) {
+        if (initialContentFocusKey != null && !hasRequestedInitialContentFocus) {
+            withFrameNanos { }
+            runCatching { initialContentFocusRequester.requestFocus() }
+            hasRequestedInitialContentFocus = true
         }
     }
 
@@ -178,7 +212,14 @@ private fun TvHomeContent(
                             items = state.continueWatching,
                             key = { "${it.contentType.name}-${it.id}" }
                         ) { item ->
-                            ContinueWatchingCard(item, true,
+                            ContinueWatchingCard(
+                                item = item,
+                                isTv = true,
+                                modifier = if (initialContentFocusKey == "continue-${item.contentType.name}-${item.id}") {
+                                    Modifier.focusRequester(initialContentFocusRequester)
+                                } else {
+                                    Modifier
+                                },
                                 onClick = { onPlayContent(item.streamUrl, item.title, item.contentId, item.contentType.name, item.position) },
                                 onFocus = { onFocusChange(item) })
                         }
@@ -190,6 +231,11 @@ private fun TvHomeContent(
                     ContentRail(stringResource(R.string.section_latest_movies), dimens.screenPadding) {
                         items(latestMovies, key = { it.id }) { movie ->
                             ContentPosterCard(title = movie.name, posterUrl = movie.posterUrl, rating = movie.rating, year = movie.year, isTv = true,
+                                modifier = if (initialContentFocusKey == "movie-${movie.id}") {
+                                    Modifier.focusRequester(initialContentFocusRequester)
+                                } else {
+                                    Modifier
+                                },
                                 onPosterError = { onMoviePosterError(movie.id) },
                                 onClick = { onContentClick(movie.id, "MOVIE") })
                         }
@@ -201,6 +247,11 @@ private fun TvHomeContent(
                     ContentRail(stringResource(R.string.section_latest_series), dimens.screenPadding) {
                         items(latestSeries, key = { it.id }) { series ->
                             ContentPosterCard(title = series.name, posterUrl = series.posterUrl, rating = series.rating, year = series.year, isTv = true,
+                                modifier = if (initialContentFocusKey == "series-${series.id}") {
+                                    Modifier.focusRequester(initialContentFocusRequester)
+                                } else {
+                                    Modifier
+                                },
                                 onClick = { onContentClick(series.id, "SERIES") })
                         }
                     }
@@ -210,7 +261,14 @@ private fun TvHomeContent(
                 item(key = "tv-home-recent-channels") {
                     ContentRail(stringResource(R.string.section_recent_channels), dimens.screenPadding) {
                         items(recentChannels, key = { it.id }) { ch ->
-                            ChannelCard(ch, true,
+                            ChannelCard(
+                                channel = ch,
+                                isTv = true,
+                                modifier = if (initialContentFocusKey == "channel-${ch.id}") {
+                                    Modifier.focusRequester(initialContentFocusRequester)
+                                } else {
+                                    Modifier
+                                },
                                 onClick = { onPlayContent(ch.streamUrl, ch.name, ch.id, "LIVE", 0) },
                                 onFocus = { onFocusChange(ch) })
                         }
@@ -222,6 +280,11 @@ private fun TvHomeContent(
                     ContentRail(stringResource(R.string.section_favorites), dimens.screenPadding) {
                         items(favoriteMovies, key = { it.id }) { movie ->
                             ContentPosterCard(title = movie.name, posterUrl = movie.posterUrl, rating = movie.rating, year = movie.year, isTv = true,
+                                modifier = if (initialContentFocusKey == "favorite-${movie.id}") {
+                                    Modifier.focusRequester(initialContentFocusRequester)
+                                } else {
+                                    Modifier
+                                },
                                 onPosterError = { onMoviePosterError(movie.id) },
                                 onClick = { onContentClick(movie.id, "MOVIE") })
                         }
@@ -539,7 +602,8 @@ private fun ContinueWatchingCard(
     item: WatchHistoryItem,
     isTv: Boolean,
     onClick: () -> Unit,
-    onFocus: () -> Unit
+    onFocus: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val dimens = LocalImaxDimens.current
     val interactionSource = remember(item.id, item.contentId, item.contentType) { MutableInteractionSource() }
@@ -581,7 +645,7 @@ private fun ContinueWatchingCard(
     val borderColor = tvFocusState?.borderColor ?: ImaxColors.FocusBorder
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .width(width)
             .graphicsLayer {
                 scaleX = scale
@@ -739,7 +803,8 @@ private fun ChannelCard(
     channel: Channel,
     isTv: Boolean,
     onClick: () -> Unit,
-    onFocus: () -> Unit
+    onFocus: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val dimens = LocalImaxDimens.current
     val interactionSource = remember(channel.id) { MutableInteractionSource() }
@@ -776,7 +841,7 @@ private fun ChannelCard(
     val borderColor = tvFocusState?.borderColor ?: ImaxColors.FocusBorder
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .width(if (isTv) 160.dp else 110.dp)
             .graphicsLayer {
                 scaleX = scale
