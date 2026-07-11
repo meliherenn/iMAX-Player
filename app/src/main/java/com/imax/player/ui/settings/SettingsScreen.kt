@@ -11,10 +11,14 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -203,6 +207,56 @@ private fun SettingsContent(
     val activePlaylist by viewModel.activePlaylist.collectAsStateWithLifecycle()
     var showExitDialog by remember { mutableStateOf(false) }
     var showClearHistoryDialog by remember { mutableStateOf(false) }
+    val initialFocusRequester = remember { FocusRequester() }
+    val clearHistoryFocusRequester = remember { FocusRequester() }
+    val exitPlaylistFocusRequester = remember { FocusRequester() }
+    val clearDialogCancelFocusRequester = remember { FocusRequester() }
+    val exitDialogCancelFocusRequester = remember { FocusRequester() }
+    var hasRequestedInitialFocus by remember { mutableStateOf(false) }
+    var wasClearHistoryDialogVisible by remember { mutableStateOf(false) }
+    var wasExitDialogVisible by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isTv) {
+        if (isTv && !hasRequestedInitialFocus) {
+            withFrameNanos { }
+            runCatching { initialFocusRequester.requestFocus() }
+            hasRequestedInitialFocus = true
+        }
+    }
+
+    LaunchedEffect(isTv, showClearHistoryDialog) {
+        if (!isTv) return@LaunchedEffect
+        when {
+            showClearHistoryDialog -> {
+                wasClearHistoryDialogVisible = true
+                withFrameNanos { }
+                runCatching { clearDialogCancelFocusRequester.requestFocus() }
+            }
+
+            wasClearHistoryDialogVisible -> {
+                withFrameNanos { }
+                runCatching { clearHistoryFocusRequester.requestFocus() }
+                wasClearHistoryDialogVisible = false
+            }
+        }
+    }
+
+    LaunchedEffect(isTv, showExitDialog) {
+        if (!isTv) return@LaunchedEffect
+        when {
+            showExitDialog -> {
+                wasExitDialogVisible = true
+                withFrameNanos { }
+                runCatching { exitDialogCancelFocusRequester.requestFocus() }
+            }
+
+            wasExitDialogVisible -> {
+                withFrameNanos { }
+                runCatching { exitPlaylistFocusRequester.requestFocus() }
+                wasExitDialogVisible = false
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -230,6 +284,7 @@ private fun SettingsContent(
                 value = if (settings.playerEngine.uppercase() == "EXOPLAYER") "Media3 (ExoPlayer)" else "VLC Player",
                 options = listOf("Media3 (ExoPlayer)", "VLC Player"),
                 isTv = isTv,
+                focusRequester = if (isTv) initialFocusRequester else null,
                 onSelect = { label ->
                     val engine = if (label.contains("ExoPlayer")) "EXOPLAYER" else "VLC"
                     viewModel.updatePlayerEngine(engine)
@@ -288,6 +343,7 @@ private fun SettingsContent(
                 label = stringResource(R.string.action_clear_watch_history),
                 isDanger = true,
                 isTv = isTv,
+                focusRequester = if (isTv) clearHistoryFocusRequester else null,
                 onClick = { showClearHistoryDialog = true }
             )
         }
@@ -496,6 +552,7 @@ private fun SettingsContent(
                 label = stringResource(R.string.nav_exit_playlist),
                 isDanger = true,
                 isTv = isTv,
+                focusRequester = if (isTv) exitPlaylistFocusRequester else null,
                 onClick = { showExitDialog = true }
             )
         }
@@ -565,7 +622,10 @@ private fun SettingsContent(
                 ) { Text(stringResource(R.string.confirm)) }
             },
             dismissButton = {
-                TextButton(onClick = { showExitDialog = false }) { Text(stringResource(R.string.cancel)) }
+                TextButton(
+                    onClick = { showExitDialog = false },
+                    modifier = if (isTv) Modifier.focusRequester(exitDialogCancelFocusRequester) else Modifier
+                ) { Text(stringResource(R.string.cancel)) }
             },
             containerColor = ImaxColors.Surface,
             titleContentColor = ImaxColors.TextPrimary,
@@ -594,7 +654,10 @@ private fun SettingsContent(
                 ) { Text(stringResource(R.string.confirm)) }
             },
             dismissButton = {
-                TextButton(onClick = { showClearHistoryDialog = false }) { Text(stringResource(R.string.cancel)) }
+                TextButton(
+                    onClick = { showClearHistoryDialog = false },
+                    modifier = if (isTv) Modifier.focusRequester(clearDialogCancelFocusRequester) else Modifier
+                ) { Text(stringResource(R.string.cancel)) }
             },
             containerColor = ImaxColors.Surface,
             titleContentColor = ImaxColors.TextPrimary,
@@ -638,11 +701,37 @@ private fun SettingsDropdown(
     value: String,
     options: List<String>,
     isTv: Boolean,
+    focusRequester: FocusRequester? = null,
     onSelect: (String) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
     var isFocused by remember { mutableStateOf(false) }
+    val localFocusRequester = remember { FocusRequester() }
+    val triggerFocusRequester = focusRequester ?: localFocusRequester
+    val optionFocusRequesters = remember(options) {
+        options.associateWith { FocusRequester() }
+    }
+    var wasExpanded by remember { mutableStateOf(false) }
     val scale = if (isTv && isFocused) 1.02f else 1f
+
+    LaunchedEffect(isTv, expanded) {
+        if (!isTv) return@LaunchedEffect
+        when {
+            expanded -> {
+                wasExpanded = true
+                withFrameNanos { }
+                val selectedRequester = optionFocusRequesters[value]
+                    ?: options.firstOrNull()?.let(optionFocusRequesters::get)
+                runCatching { selectedRequester?.requestFocus() }
+            }
+
+            wasExpanded -> {
+                withFrameNanos { }
+                runCatching { triggerFocusRequester.requestFocus() }
+                wasExpanded = false
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -660,6 +749,7 @@ private fun SettingsDropdown(
                         scaleX = scale
                         scaleY = scale
                     }
+                    .then(if (isTv) Modifier.focusRequester(triggerFocusRequester) else Modifier)
                     .onFocusChanged { isFocused = it.isFocused }
                     .then(
                         if (isTv && isFocused) {
@@ -696,7 +786,14 @@ private fun SettingsDropdown(
                                 }
                             }
                         },
-                        onClick = { onSelect(option); expanded = false }
+                        onClick = { onSelect(option); expanded = false },
+                        modifier = if (isTv) {
+                            optionFocusRequesters[option]
+                                ?.let { Modifier.focusRequester(it) }
+                                ?: Modifier
+                        } else {
+                            Modifier
+                        }
                     )
                 }
             }
@@ -724,9 +821,8 @@ private fun SettingsSwitch(
             .padding(vertical = 4.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(backgroundColor)
-            .clickable(onClick = { onCheckedChange(!checked) })
             .onFocusChanged { isFocused = it.isFocused }
-            .focusable()
+            .clickable(onClick = { onCheckedChange(!checked) })
             .then(
                 when {
                     isTv && isFocused -> Modifier
@@ -744,6 +840,7 @@ private fun SettingsSwitch(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
+            modifier = if (isTv) Modifier.focusProperties { canFocus = false } else Modifier,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = ImaxColors.Primary,
                 checkedTrackColor = ImaxColors.Primary.copy(alpha = 0.3f)
@@ -758,6 +855,7 @@ private fun SettingsActionButton(
     label: String,
     isDanger: Boolean = false,
     isTv: Boolean = false,
+    focusRequester: FocusRequester? = null,
     onClick: () -> Unit
 ) {
     val contentColor = if (isDanger) ImaxColors.Error else ImaxColors.TextPrimary
@@ -773,9 +871,11 @@ private fun SettingsActionButton(
                     else -> Color.Transparent
                 }
             )
-            .clickable(onClick = onClick)
+            .then(
+                if (isTv && focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier
+            )
             .onFocusChanged { isFocused = it.isFocused }
-            .focusable()
+            .clickable(onClick = onClick)
             .then(
                 when {
                     isTv && isFocused -> Modifier

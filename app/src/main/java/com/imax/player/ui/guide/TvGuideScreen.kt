@@ -39,12 +39,16 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
@@ -345,6 +349,19 @@ private fun GuideContent(
     val dateFormatter = remember { DateTimeFormatter.ofPattern("EEE d MMM", Locale.getDefault()) }
     val zone = remember { ZoneId.systemDefault() }
     val windowEnd = state.windowStart + GUIDE_WINDOW_MS
+    val refreshFocusRequester = remember { FocusRequester() }
+    var hasRequestedInitialFocus by remember { mutableStateOf(false) }
+
+    // The guide has several horizontal focus regions and no natural first child while EPG data
+    // is loading. Focus the always-present refresh action once the initial load completes;
+    // do not repeat this on group/window changes or it interrupts D-pad traversal.
+    LaunchedEffect(isTv, state.isLoading, state.isSyncing) {
+        if (isTv && !state.isLoading && !state.isSyncing && !hasRequestedInitialFocus) {
+            withFrameNanos { }
+            runCatching { refreshFocusRequester.requestFocus() }
+            hasRequestedInitialFocus = true
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -369,7 +386,11 @@ private fun GuideContent(
                     color = ImaxColors.TextSecondary
                 )
             }
-            OutlinedButton(onClick = onRefresh, enabled = !state.isSyncing) {
+            OutlinedButton(
+                onClick = onRefresh,
+                enabled = !state.isSyncing,
+                modifier = if (isTv) Modifier.focusRequester(refreshFocusRequester) else Modifier
+            ) {
                 Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.refresh))
             }
         }
@@ -414,7 +435,7 @@ private fun GuideContent(
                     label = { Text(stringResource(R.string.category_all)) }
                 )
             }
-            items(state.groups) { group ->
+            items(state.groups, key = { group -> group }) { group ->
                 FilterChip(
                     selected = state.selectedGroup == group,
                     onClick = { onSelectGroup(group) },
@@ -497,17 +518,19 @@ private fun GuideContent(
                             row.programs.forEach { program ->
                                 val layout = guideProgramLayout(program, state.windowStart, windowEnd)
                                     ?: return@forEach
-                                GuideProgramCell(
-                                    program = program,
-                                    catchupAvailable = row.channel.catchupSource.isNotBlank() ||
-                                        (state.playlist?.type == PlaylistType.XTREAM_CODES && row.channel.streamId > 0),
-                                    modifier = Modifier
-                                        .offset(x = minuteWidth * layout.offsetMinutes)
-                                        .width((minuteWidth * layout.durationMinutes).coerceAtLeast(1.dp))
-                                        .fillMaxHeight()
-                                        .padding(2.dp),
-                                    onClick = { onProgramClick(row.channel, program) }
-                                )
+                                key(guideProgramStableKey(row.channel.id, program)) {
+                                    GuideProgramCell(
+                                        program = program,
+                                        catchupAvailable = row.channel.catchupSource.isNotBlank() ||
+                                            (state.playlist?.type == PlaylistType.XTREAM_CODES && row.channel.streamId > 0),
+                                        modifier = Modifier
+                                            .offset(x = minuteWidth * layout.offsetMinutes)
+                                            .width((minuteWidth * layout.durationMinutes).coerceAtLeast(1.dp))
+                                            .fillMaxHeight()
+                                            .padding(2.dp),
+                                        onClick = { onProgramClick(row.channel, program) }
+                                    )
+                                }
                             }
                             val now = System.currentTimeMillis()
                             if (now in state.windowStart until windowEnd) {
@@ -636,6 +659,9 @@ internal fun guideProgramLayout(
         durationMinutes = (clippedEnd - clippedStart) / 60_000f
     )
 }
+
+internal fun guideProgramStableKey(channelId: Long, program: EpgProgram): String =
+    "$channelId:${program.startTime}:${program.endTime}:${program.title}"
 
 private fun guideTicks(windowStart: Long, windowEnd: Long): List<Long> = buildList {
     var tick = ((windowStart + GUIDE_SLOT_MS - 1) / GUIDE_SLOT_MS) * GUIDE_SLOT_MS

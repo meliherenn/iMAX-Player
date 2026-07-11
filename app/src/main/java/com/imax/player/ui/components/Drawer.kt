@@ -33,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -45,6 +46,8 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -108,6 +111,7 @@ fun TvDrawerLayout(
     }
     val menuRoutes = remember(menuItems) { menuItems.map { it.route } }
     val listState = rememberLazyListState()
+    val focusManager = LocalFocusManager.current
     val itemFocusRequesters = remember(menuRoutes) {
         menuRoutes.associateWith { FocusRequester() }
     }
@@ -123,6 +127,8 @@ fun TvDrawerLayout(
     var remoteMenuExpanded by rememberSaveable { mutableStateOf(false) }
     var pendingDrawerFocusRoute by remember { mutableStateOf<String?>(null) }
     var drawerExpanded by rememberSaveable { mutableStateOf(isExpanded) }
+    var layoutHasFocus by remember { mutableStateOf(false) }
+    var hasRequestedFallbackFocus by remember { mutableStateOf(false) }
     val shouldExpandDrawer = isExpanded || remoteMenuExpanded || focusedDrawerTarget != null
     val drawerWidth by animateDpAsState(
         targetValue = if (drawerExpanded) dimens.drawerWidth else dimens.drawerCollapsedWidth,
@@ -183,6 +189,22 @@ fun TvDrawerLayout(
         }
     }
 
+    // Content screens normally establish their own first TV focus target. Loading, empty and
+    // error states often have no actionable child, though; without a fallback the app receives
+    // no D-pad events at all. Give the selected drawer item focus only after content had a
+    // chance to attach, and only once for this shell instance.
+    LaunchedEffect(selectedMenuRoute) {
+        if (!hasRequestedFallbackFocus) {
+            delay(140)
+            if (!layoutHasFocus) {
+                selectedMenuRoute
+                    ?.let(itemFocusRequesters::get)
+                    ?.requestFocusSafely("TV drawer fallback focus $selectedMenuRoute")
+            }
+            hasRequestedFallbackFocus = true
+        }
+    }
+
     LaunchedEffect(shouldExpandDrawer) {
         if (shouldExpandDrawer) {
             drawerExpanded = true
@@ -221,19 +243,42 @@ fun TvDrawerLayout(
         modifier = modifier
             .fillMaxSize()
             .background(ImaxColors.Background)
+            .onFocusChanged { layoutHasFocus = it.hasFocus }
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) {
                     return@onPreviewKeyEvent false
                 }
 
                 when (event.nativeKeyEvent.keyCode) {
+                    AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        // Keep right-D-pad handling inside Compose. A drawer item has no fixed
+                        // content requester because every route supplies a different content
+                        // tree, so ask the focus manager for the nearest valid right-hand target.
+                        // Consuming the event when no target exists is deliberate: otherwise an
+                        // unhandled event can escape to the Activity on some TV launchers.
+                        if (focusedDrawerTarget != null) {
+                            focusManager.moveFocus(FocusDirection.Right)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+
                     AndroidKeyEvent.KEYCODE_MENU -> {
-                        toggleDrawerFromRemote()
+                        // A held Menu key emits repeat KeyDowns. Toggle once and consume the
+                        // repeats so a single press cannot immediately reopen/close the drawer.
+                        if (event.nativeKeyEvent.repeatCount == 0) {
+                            toggleDrawerFromRemote()
+                        }
                         true
                     }
 
                     AndroidKeyEvent.KEYCODE_BACK -> {
-                        if (shouldExpandDrawer || drawerExpanded) {
+                        // Do not let an auto-repeated Back escape to Activity after the first
+                        // event closed the drawer.
+                        if (event.nativeKeyEvent.repeatCount > 0) {
+                            true
+                        } else if (shouldExpandDrawer || drawerExpanded) {
                             closeDrawerFromRemote()
                         } else {
                             false
@@ -577,6 +622,7 @@ private fun TvDrawerItemRow(
                 down = nextFocusRequester ?: FocusRequester.Cancel
             }
             .focusRequester(focusRequester)
+            .testTag("tv_drawer_item_${item.route}")
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,

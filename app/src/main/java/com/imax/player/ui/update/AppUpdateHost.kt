@@ -1,6 +1,7 @@
 package com.imax.player.ui.update
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,12 +26,16 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -42,6 +47,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.imax.player.R
 import com.imax.player.core.designsystem.theme.ImaxColors
+import com.imax.player.ui.components.rememberTvFocusVisualState
 import kotlinx.coroutines.flow.collectLatest
 
 @Composable
@@ -90,9 +96,27 @@ private fun AppUpdateDialog(
 ) {
     val update = state.update ?: return
     val updateButtonFocusRequester = remember { FocusRequester() }
+    val dismissButtonFocusRequester = remember { FocusRequester() }
+    var isUpdateButtonFocused by remember { mutableStateOf(false) }
+    var isDismissButtonFocused by remember { mutableStateOf(false) }
+    val updateButtonFocus = rememberTvFocusVisualState(
+        isFocused = isTv && isUpdateButtonFocused,
+        defaultSurface = Color.Transparent,
+        focusedSurface = ImaxColors.SurfaceElevated
+    )
+    val dismissButtonFocus = rememberTvFocusVisualState(
+        isFocused = isTv && isDismissButtonFocused,
+        defaultSurface = Color.Transparent,
+        focusedSurface = ImaxColors.SurfaceElevated
+    )
 
-    LaunchedEffect(update.versionCode) {
-        runCatching { updateButtonFocusRequester.requestFocus() }
+    LaunchedEffect(update.versionCode, state.isDownloading) {
+        // Dialog content is attached asynchronously. Deferring one frame prevents an
+        // uninitialized FocusRequester when an update becomes visible during navigation.
+        androidx.compose.runtime.withFrameNanos { }
+        if (!state.isDownloading) {
+            runCatching { updateButtonFocusRequester.requestFocus() }
+        }
     }
 
     Dialog(
@@ -208,14 +232,43 @@ private fun AppUpdateDialog(
                         if (!update.isMandatory) {
                             OutlinedButton(
                                 onClick = onDismiss,
-                                enabled = !state.isDownloading
+                                enabled = !state.isDownloading,
+                                modifier = Modifier
+                                    .focusRequester(dismissButtonFocusRequester)
+                                    .onFocusChanged { isDismissButtonFocused = it.isFocused }
+                                    .graphicsLayer {
+                                        scaleX = dismissButtonFocus.scale
+                                        scaleY = dismissButtonFocus.scale
+                                        shadowElevation = dismissButtonFocus.shadowElevation.toPx()
+                                        spotShadowColor = dismissButtonFocus.glowColor
+                                        ambientShadowColor = dismissButtonFocus.glowColor
+                                    }
+                                    .border(
+                                        width = dismissButtonFocus.borderWidth,
+                                        color = dismissButtonFocus.borderColor,
+                                        shape = MaterialTheme.shapes.small
+                                    )
                             ) {
                                 Text(stringResource(R.string.update_later))
                             }
                         }
 
                         Button(
-                            modifier = Modifier.focusRequester(updateButtonFocusRequester),
+                            modifier = Modifier
+                                .focusRequester(updateButtonFocusRequester)
+                                .onFocusChanged { isUpdateButtonFocused = it.isFocused }
+                                .graphicsLayer {
+                                    scaleX = updateButtonFocus.scale
+                                    scaleY = updateButtonFocus.scale
+                                    shadowElevation = updateButtonFocus.shadowElevation.toPx()
+                                    spotShadowColor = updateButtonFocus.glowColor
+                                    ambientShadowColor = updateButtonFocus.glowColor
+                                }
+                                .border(
+                                    width = updateButtonFocus.borderWidth,
+                                    color = updateButtonFocus.borderColor,
+                                    shape = MaterialTheme.shapes.small
+                                ),
                             onClick = if (state.needsInstallPermission) onRetryInstall else onUpdate,
                             enabled = !state.isDownloading
                         ) {

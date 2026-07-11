@@ -113,10 +113,16 @@ private fun TvSeriesContent(
         state.series
     }
     val firstSeriesFocusRequester = remember(display.firstOrNull()?.id) { FocusRequester() }
+    var hasRequestedInitialFocus by remember { mutableStateOf(false) }
 
-    LaunchedEffect(state.selectedCategory, display.firstOrNull()?.id) {
+    // Preserve the current category/grid focus across filtering and data refreshes. The
+    // category panel itself is always composed, so it is a safe initial target once loading
+    // finishes without continuously stealing focus from the remote user.
+    LaunchedEffect(state.isLoading) {
+        if (hasRequestedInitialFocus || state.isLoading) return@LaunchedEffect
         withFrameNanos { }
         allCategoryFocusRequester.requestFocusSafely()
+        hasRequestedInitialFocus = true
     }
 
     Row(modifier = Modifier.fillMaxSize()) {

@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -77,6 +78,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
@@ -124,7 +126,7 @@ import com.imax.player.ui.player.PlayerViewModel
 import kotlin.math.roundToInt
 import timber.log.Timber
 
-private enum class TvPlayerPanel {
+internal enum class TvPlayerPanel {
     NONE,
     CHANNELS,
     CATEGORIES,
@@ -159,7 +161,52 @@ private enum class TvOverlayAction {
 
 private const val TV_PLAYER_LOG_TAG = "TvPlayerScreen"
 
+/**
+ * The player owns only these horizontal panel transitions. The action stays explicit even
+ * when its destination is empty, so an edge key cannot fall through to a disappearing Lazy
+ * item or the player root while a panel is refreshing.
+ */
+internal enum class TvPlayerPanelDirectionalAction {
+    NONE,
+    OPEN_CATEGORIES,
+    OPEN_CHANNELS
+}
+
+internal enum class TvPlayerPanelDirection {
+    LEFT,
+    RIGHT
+}
+
+internal fun tvPlayerPanelDirectionalAction(
+    isLivePlayback: Boolean,
+    activePanel: TvPlayerPanel,
+    direction: TvPlayerPanelDirection
+): TvPlayerPanelDirectionalAction = when {
+    isLivePlayback && activePanel == TvPlayerPanel.CHANNELS &&
+        direction == TvPlayerPanelDirection.LEFT -> TvPlayerPanelDirectionalAction.OPEN_CATEGORIES
+
+    isLivePlayback && activePanel == TvPlayerPanel.CATEGORIES &&
+        direction == TvPlayerPanelDirection.RIGHT -> TvPlayerPanelDirectionalAction.OPEN_CHANNELS
+
+    else -> TvPlayerPanelDirectionalAction.NONE
+}
+
+/**
+ * Lazy layouts need unique, stable keys. IPTV metadata can contain duplicate labels, so callers
+ * provide a semantic id and duplicate ids are disambiguated deterministically.
+ */
+internal fun tvStablePlayerPanelKeys(rawKeys: List<String>): List<String> {
+    val occurrences = mutableMapOf<String, Int>()
+    return rawKeys.mapIndexed { index, rawKey ->
+        val baseKey = rawKey.ifBlank { "option:$index" }
+        val occurrence = occurrences.getOrDefault(baseKey, 0)
+        occurrences[baseKey] = occurrence + 1
+        "$baseKey#$occurrence"
+    }
+}
+
 private data class TvPanelOption(
+    val key: String,
     val title: String,
     val subtitle: String? = null,
     val progressFraction: Float? = null,
@@ -420,6 +467,14 @@ fun TvPlayerScreen(
     var transientZapAction by rememberSaveable { mutableStateOf<TvOverlayAction?>(null) }
     var transientZapTitle by rememberSaveable { mutableStateOf("") }
     var transientZapVersion by remember { mutableIntStateOf(0) }
+    val showPlaybackError =
+        (playerState.playbackState == PlaybackState.ERROR || !liveChannelSwitch.errorMessage.isNullOrBlank()) &&
+            !isChannelSwitching &&
+            !(
+                isLivePlayback &&
+                    activePanel in listOf(TvPlayerPanel.CHANNELS, TvPlayerPanel.CATEGORIES) &&
+                    session.availableChannels.isNotEmpty()
+                )
 
     fun registerInteraction() {
         interactionVersion += 1
@@ -496,6 +551,13 @@ fun TvPlayerScreen(
 
     fun handleBack(): Boolean {
         return when {
+            showPlaybackError -> {
+                // The error surface is modal. Hiding an underlying overlay leaves the error in
+                // place and makes Back feel ignored; match its visible Cancel action instead.
+                exitPlayer()
+                true
+            }
+
             activePanel == TvPlayerPanel.CATEGORIES -> {
                 activePanel = TvPlayerPanel.CHANNELS
                 true
@@ -824,9 +886,61 @@ fun TvPlayerScreen(
                 if (event.type != KeyEventType.KeyDown) {
                     return@onPreviewKeyEvent false
                 }
+                val isRepeatedKeyDown = event.nativeKeyEvent.repeatCount > 0
 
                 when {
+                    // Back and media/menu shortcuts are actions, not continuous navigation.
+                    // Consume Android auto-repeat so holding one key cannot chain hide/exit or
+                    // toggle playback twice. D-pad channel/seek navigation remains repeatable.
+                    event.isTvBackKey() && isRepeatedKeyDown -> true
+
                     event.isTvBackKey() -> handleBack()
+
+                    event.isTvPlayPauseToggleKey() && isRepeatedKeyDown -> true
+
+                    event.isTvPlayKey() && isRepeatedKeyDown -> true
+
+                    event.isTvPauseKey() && isRepeatedKeyDown -> true
+
+                    (event.isTvMenuKey() || event.isTvInfoKey() || event.isTvCaptionsKey() ||
+                        event.isTvAudioTrackKey()) && isRepeatedKeyDown -> true
+
+                    // A visible error owns the interaction. Keep remote media shortcuts from
+                    // changing the hidden player state while its Retry/Cancel actions own focus.
+                    showPlaybackError && (
+                        event.isTvPlayPauseToggleKey() ||
+                            event.isTvPlayKey() ||
+                            event.isTvPauseKey() ||
+                            event.isTvPreviousShortcutKey() ||
+                            event.isTvNextShortcutKey() ||
+                            event.isTvMenuKey() ||
+                            event.isTvInfoKey() ||
+                            event.isTvCaptionsKey() ||
+                            event.isTvAudioTrackKey()
+                        ) -> true
+
+                    // Let the error surface's focused Retry/Cancel controls receive D-pad and
+                    // confirm events, but never run the player-root shortcuts behind it.
+                    showPlaybackError && event.key in listOf(
+                        Key.DirectionUp,
+                        Key.DirectionDown,
+                        Key.DirectionLeft,
+                        Key.DirectionRight,
+                        Key.DirectionCenter,
+                        Key.Enter
+                    ) -> false
+
+                    // While the player surface is not ready there are no visible controls to
+                    // navigate. Consume D-pad/confirm input rather than dispatching it to an
+                    // obscured overlay action.
+                    showBlockingPlaybackOverlay && event.key in listOf(
+                        Key.DirectionUp,
+                        Key.DirectionDown,
+                        Key.DirectionLeft,
+                        Key.DirectionRight,
+                        Key.DirectionCenter,
+                        Key.Enter
+                    ) -> true
 
                     event.isTvPlayPauseToggleKey() -> handleRemotePlayPause()
 
@@ -892,8 +1006,18 @@ fun TvPlayerScreen(
                     }
 
                     event.key == Key.DirectionLeft -> {
-                        if (isLivePlayback && activePanel == TvPlayerPanel.CHANNELS) {
+                        if (
+                            tvPlayerPanelDirectionalAction(
+                                isLivePlayback = isLivePlayback,
+                                activePanel = activePanel,
+                                direction = TvPlayerPanelDirection.LEFT
+                            ) == TvPlayerPanelDirectionalAction.OPEN_CATEGORIES
+                        ) {
+                            // Consume the edge key even if the category list is temporarily
+                            // empty. Otherwise Compose can try to move focus out of a panel that
+                            // is being replaced by the channel LazyColumn.
                             openLiveCategoryPanel()
+                            true
                         } else if (!overlayVisible && activePanel == TvPlayerPanel.NONE) {
                             if (isLivePlayback) {
                                 openLiveChannelPanel()
@@ -906,8 +1030,17 @@ fun TvPlayerScreen(
                     }
 
                     event.key == Key.DirectionRight -> {
-                        if (isLivePlayback && activePanel == TvPlayerPanel.CATEGORIES) {
+                        if (
+                            tvPlayerPanelDirectionalAction(
+                                isLivePlayback = isLivePlayback,
+                                activePanel = activePanel,
+                                direction = TvPlayerPanelDirection.RIGHT
+                            ) == TvPlayerPanelDirectionalAction.OPEN_CHANNELS
+                        ) {
+                            // See the matching LEFT branch: this is the safety boundary for the
+                            // reported right-D-pad escape/crash path.
                             openLiveChannelPanel(channelPanelGroup)
+                            true
                         } else if (!overlayVisible && activePanel == TvPlayerPanel.NONE) {
                             if (isLivePlayback) {
                                 openLiveEpgPanel()
@@ -984,15 +1117,7 @@ fun TvPlayerScreen(
             }
         }
 
-        if (
-            (playerState.playbackState == PlaybackState.ERROR || !liveChannelSwitch.errorMessage.isNullOrBlank()) &&
-            !isChannelSwitching &&
-            !(
-                isLivePlayback &&
-                    activePanel in listOf(TvPlayerPanel.CHANNELS, TvPlayerPanel.CATEGORIES) &&
-                    session.availableChannels.isNotEmpty()
-            )
-        ) {
+        if (showPlaybackError) {
             TvErrorState(
                 message = liveChannelSwitch.errorMessage
                     ?: playerState.errorMessage
@@ -1007,7 +1132,7 @@ fun TvPlayerScreen(
         }
 
         AnimatedVisibility(
-            visible = overlayVisible && activePanel == TvPlayerPanel.NONE,
+            visible = !showPlaybackError && overlayVisible && activePanel == TvPlayerPanel.NONE,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize()
@@ -1099,7 +1224,7 @@ fun TvPlayerScreen(
             )
         }
 
-        if (activePanel != TvPlayerPanel.NONE) {
+        if (!showPlaybackError && activePanel != TvPlayerPanel.NONE) {
             TvPlayerPanelHost(
                 modifier = Modifier.fillMaxSize(),
                 activePanel = activePanel,
@@ -1641,13 +1766,14 @@ private fun TvPlayerPanelHost(
                     ?: stringResource(R.string.channel_list)
                 TvOptionPanel(
                     title = panelTitle,
-                    modifier = Modifier.clickable(enabled = false) {},
+                    onDismiss = onDismiss,
                     edgeToEdge = true,
                     panelSide = TvPanelSide.START,
                     width = 420.dp,
                     items = channels.map { channel ->
                         val epgProgram = epgPrograms[channel.id]
                         TvPanelOption(
+                            key = "channel:${channel.id}",
                             title = channel.name,
                             subtitle = tvChannelPanelSubtitle(epgProgram),
                             progressFraction = epgProgram?.progressFraction,
@@ -1663,6 +1789,7 @@ private fun TvPlayerPanelHost(
                 val categoryItems = buildList {
                     add(
                         TvPanelOption(
+                            key = "channel-group:all",
                             title = stringResource(R.string.category_all),
                             selected = selectedChannelGroup.isNullOrBlank(),
                             onClick = { onSelectChannelGroup(null) }
@@ -1671,6 +1798,7 @@ private fun TvPlayerPanelHost(
                     addAll(
                         channelGroups.map { group ->
                             TvPanelOption(
+                                key = "channel-group:$group",
                                 title = group,
                                 selected = group == selectedChannelGroup,
                                 onClick = { onSelectChannelGroup(group) }
@@ -1681,7 +1809,7 @@ private fun TvPlayerPanelHost(
 
                 TvOptionPanel(
                     title = stringResource(R.string.categories),
-                    modifier = Modifier.clickable(enabled = false) {},
+                    onDismiss = onDismiss,
                     edgeToEdge = true,
                     panelSide = TvPanelSide.START,
                     width = 380.dp,
@@ -1690,6 +1818,7 @@ private fun TvPlayerPanelHost(
                     } else {
                         listOf(
                             TvPanelOption(
+                                key = "channel-group:empty",
                                 title = stringResource(R.string.no_content),
                                 enabled = false,
                                 onClick = {}
@@ -1703,7 +1832,7 @@ private fun TvPlayerPanelHost(
                 val nowMs = System.currentTimeMillis()
                 TvOptionPanel(
                     title = "${stringResource(R.string.epg)} • $currentChannelTitle",
-                    modifier = Modifier.clickable(enabled = false) {},
+                    onDismiss = onDismiss,
                     edgeToEdge = true,
                     panelSide = TvPanelSide.END,
                     width = 520.dp,
@@ -1711,6 +1840,7 @@ private fun TvPlayerPanelHost(
                         currentChannelEpgPrograms.map { program ->
                             val isCurrent = program.startTime <= nowMs && program.endTime > nowMs
                             TvPanelOption(
+                                key = "epg:${program.startTime}:${program.endTime}:${program.title}",
                                 title = if (isCurrent) {
                                     "Şu an • ${program.title}"
                                 } else {
@@ -1725,6 +1855,7 @@ private fun TvPlayerPanelHost(
                     } else {
                         listOf(
                             TvPanelOption(
+                                key = "epg:empty",
                                 title = stringResource(R.string.epg_no_data),
                                 enabled = false,
                                 onClick = {}
@@ -1738,6 +1869,7 @@ private fun TvPlayerPanelHost(
                 val options = if (playerState.audioTracks.isNotEmpty()) {
                     playerState.audioTracks.map { track ->
                         TvPanelOption(
+                            key = "audio:${track.index}",
                             title = track.name,
                             subtitle = track.language.ifBlank { null },
                             selected = track.isSelected,
@@ -1747,6 +1879,7 @@ private fun TvPlayerPanelHost(
                 } else {
                     listOf(
                         TvPanelOption(
+                            key = "audio:empty",
                             title = stringResource(R.string.no_content),
                             enabled = false,
                             onClick = {}
@@ -1756,7 +1889,7 @@ private fun TvPlayerPanelHost(
 
                 TvOptionPanel(
                     title = stringResource(R.string.setting_audio_track),
-                    modifier = Modifier.clickable(enabled = false) {},
+                    onDismiss = onDismiss,
                     items = options
                 )
             }
@@ -1765,6 +1898,7 @@ private fun TvPlayerPanelHost(
                 val options = buildList {
                     add(
                         TvPanelOption(
+                            key = "subtitle:disabled",
                             title = stringResource(R.string.language_off),
                             selected = playerState.selectedSubtitleTrack == -1,
                             onClick = onDisableSubtitles
@@ -1773,6 +1907,7 @@ private fun TvPlayerPanelHost(
                     addAll(
                         playerState.subtitleTracks.map { track ->
                             TvPanelOption(
+                                key = "subtitle:${track.index}",
                                 title = track.name,
                                 subtitle = track.language.ifBlank { null },
                                 selected = track.isSelected,
@@ -1784,7 +1919,7 @@ private fun TvPlayerPanelHost(
 
                 TvOptionPanel(
                     title = stringResource(R.string.setting_subtitles),
-                    modifier = Modifier.clickable(enabled = false) {},
+                    onDismiss = onDismiss,
                     items = options
                 )
             }
@@ -1792,9 +1927,10 @@ private fun TvPlayerPanelHost(
             TvPlayerPanel.SCREEN_MODE -> {
                 TvOptionPanel(
                     title = stringResource(R.string.setting_display_mode),
-                    modifier = Modifier.clickable(enabled = false) {},
+                    onDismiss = onDismiss,
                     items = AspectRatioMode.entries.map { mode ->
                         TvPanelOption(
+                            key = "aspect-ratio:${mode.name}",
                             title = mode.label,
                             selected = playerState.aspectRatioMode == mode,
                             onClick = { onSelectAspectRatio(mode) }
@@ -1806,9 +1942,10 @@ private fun TvPlayerPanelHost(
             TvPlayerPanel.SPEED -> {
                 TvOptionPanel(
                     title = stringResource(R.string.setting_playback_speed),
-                    modifier = Modifier.clickable(enabled = false) {},
+                    onDismiss = onDismiss,
                     items = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).map { speed ->
                         TvPanelOption(
+                            key = "speed:$speed",
                             title = "${speed}x",
                             selected = playerState.playbackSpeed == speed,
                             onClick = { onSelectSpeed(speed) }
@@ -1820,36 +1957,42 @@ private fun TvPlayerPanelHost(
             TvPlayerPanel.SETTINGS -> {
                 TvOptionPanel(
                     title = stringResource(R.string.nav_settings),
-                    modifier = Modifier.clickable(enabled = false) {},
+                    onDismiss = onDismiss,
                     items = listOf(
                         TvPanelOption(
+                            key = "settings:aspect-ratio",
                             title = stringResource(R.string.setting_display_mode),
                             subtitle = playerState.aspectRatioMode.label,
                             onClick = { onSelectAspectRatio(nextAspectRatioMode(playerState.aspectRatioMode)) }
                         ),
                         TvPanelOption(
+                            key = "settings:speed",
                             title = stringResource(R.string.setting_playback_speed),
                             subtitle = "${playerState.playbackSpeed}x",
                             onClick = onOpenSpeedPanel
                         ),
                         TvPanelOption(
+                            key = "settings:audio",
                             title = stringResource(R.string.setting_audio_track),
                             subtitle = playerState.audioTracks.firstOrNull { it.isSelected }?.name ?: "—",
                             enabled = playerState.audioTracks.isNotEmpty(),
                             onClick = onOpenAudioPanel
                         ),
                         TvPanelOption(
+                            key = "settings:subtitle",
                             title = stringResource(R.string.setting_subtitles),
                             subtitle = playerState.subtitleTracks.firstOrNull { it.isSelected }?.name
                                 ?: stringResource(R.string.language_off),
                             onClick = onOpenSubtitlePanel
                         ),
                         TvPanelOption(
+                            key = "settings:stream-info",
                             title = stringResource(R.string.setting_stream_info),
                             subtitle = playerState.currentVideoResolution.ifBlank { "—" },
                             onClick = onOpenStreamInfoPanel
                         ),
                         TvPanelOption(
+                            key = "settings:retry",
                             title = stringResource(R.string.retry),
                             onClick = onRetry
                         )
@@ -1888,38 +2031,44 @@ private fun TvPlayerPanelHost(
 private fun TvOptionPanel(
     title: String,
     items: List<TvPanelOption>,
+    onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     edgeToEdge: Boolean = false,
     panelSide: TvPanelSide = TvPanelSide.END,
     width: Dp = 460.dp
 ) {
-    val optionKeys = remember(title, items) {
-        items.mapIndexed { index, item ->
-            "$index|${item.title}|${item.subtitle.orEmpty()}|${item.selected}|${item.enabled}"
-        }
+    val optionKeys = tvStablePlayerPanelKeys(items.map(TvPanelOption::key))
+    val rememberedRequesters = remember { mutableMapOf<String, FocusRequester>() }
+    val optionRequesters = optionKeys.associateWith { key ->
+        rememberedRequesters.getOrPut(key) { FocusRequester() }
     }
-    val optionRequesters = remember(optionKeys) {
-        optionKeys.map { FocusRequester() }
-    }
-    val initialFocusIndex = remember(items) {
-        items.indexOfFirst { it.selected && it.enabled }
-            .takeIf { it >= 0 }
-            ?: items.indexOfFirst { it.enabled }.takeIf { it >= 0 }
-    }
+    val closeRequester = remember { FocusRequester() }
+    val listState = rememberLazyListState()
+    val initialFocusIndex = items.indexOfFirst { it.selected && it.enabled }
+        .takeIf { it >= 0 }
+        ?: items.indexOfFirst { it.enabled }.takeIf { it >= 0 }
+    val firstEnabledIndex = items.indexOfFirst { it.enabled }.takeIf { it >= 0 }
+    val lastEnabledIndex = items.indexOfLast { it.enabled }.takeIf { it >= 0 }
 
     var visualFocusIndex by remember(title, optionKeys) {
         mutableStateOf(initialFocusIndex)
     }
 
-    LaunchedEffect(title, optionKeys, initialFocusIndex) {
+    LaunchedEffect(optionKeys, initialFocusIndex) {
         visualFocusIndex = initialFocusIndex
 
         if (initialFocusIndex != null) {
-            kotlinx.coroutines.delay(80)
-
+            // The selected item can be outside the composed LazyColumn viewport. Scroll first,
+            // then wait for a frame so requestFocus never targets an unattached requester.
+            listState.scrollToItem(initialFocusIndex)
+            withFrameNanos { }
             optionRequesters
-                .getOrNull(initialFocusIndex)
+                .getValue(optionKeys[initialFocusIndex])
                 ?.requestFocusSafely("player option panel $title")
+        } else {
+            // Empty and fully disabled panels still need an obvious, safe focus target.
+            withFrameNanos { }
+            closeRequester.requestFocusSafely("player option panel close $title")
         }
     }
 
@@ -1942,19 +2091,37 @@ private fun TvOptionPanel(
         border = BorderStroke(1.dp, ImaxColors.CardBorder)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.headlineSmall,
-                color = Color.White,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(
-                    horizontal = if (edgeToEdge) 32.dp else 24.dp,
-                    vertical = if (edgeToEdge) 30.dp else 20.dp
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        start = if (edgeToEdge) 32.dp else 24.dp,
+                        end = if (edgeToEdge) 24.dp else 18.dp,
+                        top = if (edgeToEdge) 20.dp else 14.dp,
+                        bottom = if (edgeToEdge) 20.dp else 14.dp
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = Color.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
-            )
+                TvActionChip(
+                    icon = Icons.AutoMirrored.Filled.ArrowBack,
+                    label = stringResource(R.string.cancel),
+                    focusRequester = closeRequester,
+                    onFocused = { visualFocusIndex = null },
+                    onClick = onDismiss
+                )
+            }
             HorizontalDivider(color = ImaxColors.DividerColor)
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
                     top = if (edgeToEdge) 14.dp else 10.dp,
@@ -1983,7 +2150,10 @@ private fun TvOptionPanel(
                             enabled = item.enabled,
                             visuallyFocused = visualFocusIndex == index,
                             onClick = item.onClick,
-                            focusRequester = optionRequesters.getOrNull(index),
+                            focusRequester = optionRequesters.getValue(optionKeys[index]),
+                            isFirstFocusable = index == firstEnabledIndex,
+                            isLastFocusable = index == lastEnabledIndex,
+                            closeRequester = closeRequester,
                             onFocused = {
                                 visualFocusIndex = index
                             }
@@ -2005,6 +2175,7 @@ private fun TvInfoPanel(
     val closeRequester = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
+        withFrameNanos { }
         closeRequester.requestFocusSafely("player info panel close action")
     }
 
@@ -2078,6 +2249,7 @@ private fun TvErrorState(
     val retryRequester = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
+        withFrameNanos { }
         retryRequester.requestFocusSafely("player error retry action")
     }
 
@@ -2177,8 +2349,7 @@ private fun TvActionButton(
                 isFocused = it.isFocused
                 if (it.isFocused) onFocused()
             }
-            .clickable(enabled = enabled, onClick = onClick)
-            .focusable(enabled = enabled),
+            .clickable(enabled = enabled, onClick = onClick),
         shape = RoundedCornerShape(28.dp),
         color = focusState.backgroundColor,
         border = BorderStroke(
@@ -2253,8 +2424,7 @@ private fun TvActionChip(
                 isFocused = it.isFocused
                 if (it.isFocused) onFocused()
             }
-            .clickable(onClick = onClick)
-            .focusable(),
+            .clickable(onClick = onClick),
         shape = RoundedCornerShape(999.dp),
         color = focusState.backgroundColor,
         border = BorderStroke(
@@ -2305,6 +2475,9 @@ private fun TvPanelOptionRow(
     visuallyFocused: Boolean,
     onClick: () -> Unit,
     focusRequester: FocusRequester? = null,
+    isFirstFocusable: Boolean,
+    isLastFocusable: Boolean,
+    closeRequester: FocusRequester,
     onFocused: () -> Unit = {}
 ) {
     var hasRealFocus by remember(title, subtitle, selected, enabled) {
@@ -2335,6 +2508,15 @@ private fun TvPanelOptionRow(
             .padding(horizontal = 14.dp, vertical = 6.dp)
             .alpha(if (enabled) 1f else 0.52f)
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .focusProperties {
+                // The panel header exposes an explicit close affordance. At list boundaries
+                // keep focus inside the panel instead of letting a D-pad event reach the player
+                // root or a removed Lazy item.
+                if (isFirstFocusable) up = closeRequester
+                if (isLastFocusable) down = FocusRequester.Cancel
+                left = FocusRequester.Cancel
+                right = FocusRequester.Cancel
+            }
             .graphicsLayer {
                 scaleX = focusState.scale
                 scaleY = focusState.scale
@@ -2346,8 +2528,7 @@ private fun TvPanelOptionRow(
                     onFocused()
                 }
             }
-            .clickable(enabled = enabled, onClick = onClick)
-            .focusable(enabled = enabled),
+            .clickable(enabled = enabled, onClick = onClick),
         shape = RoundedCornerShape(18.dp),
         color = focusState.backgroundColor,
         border = BorderStroke(
