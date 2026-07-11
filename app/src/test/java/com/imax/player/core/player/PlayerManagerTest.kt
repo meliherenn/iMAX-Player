@@ -64,6 +64,38 @@ class PlayerManagerTest {
     }
 
     @Test
+    fun `playback request rebuilds a missing or mismatched engine once`() {
+        assertThat(
+            shouldPreparePlaybackEngine(
+                activeEngineType = null,
+                preferredEngineType = PlayerEngineType.EXOPLAYER,
+                engineSwitchAttempted = false
+            )
+        ).isTrue()
+        assertThat(
+            shouldPreparePlaybackEngine(
+                activeEngineType = PlayerEngineType.VLC,
+                preferredEngineType = PlayerEngineType.EXOPLAYER,
+                engineSwitchAttempted = false
+            )
+        ).isTrue()
+        assertThat(
+            shouldPreparePlaybackEngine(
+                activeEngineType = PlayerEngineType.EXOPLAYER,
+                preferredEngineType = PlayerEngineType.EXOPLAYER,
+                engineSwitchAttempted = false
+            )
+        ).isFalse()
+        assertThat(
+            shouldPreparePlaybackEngine(
+                activeEngineType = null,
+                preferredEngineType = PlayerEngineType.EXOPLAYER,
+                engineSwitchAttempted = true
+            )
+        ).isFalse()
+    }
+
+    @Test
     fun `automatic fallback only handles unconfirmed ExoPlayer errors once`() {
         val failedState = PlayerState(
             playbackState = PlaybackState.ERROR,

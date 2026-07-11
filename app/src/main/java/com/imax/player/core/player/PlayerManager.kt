@@ -21,6 +21,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 data class PlaybackRecoveryState(
     val isRecovering: Boolean = false,
@@ -45,6 +46,7 @@ class PlayerManager @Inject constructor(
     private val settingsDataStore: SettingsDataStore
 ) {
     private data class PlaybackRequest(
+        val id: Long,
         val url: String,
         val startPosition: Long,
         val profile: PlaybackProfile
@@ -60,6 +62,7 @@ class PlayerManager @Inject constructor(
     private var automaticFallbackAttempted = false
     private var profilePersistedForRequest = false
     private var hasConfirmedCurrentRequest = false
+    private val playbackRequestSequence = AtomicLong(0L)
 
     private val _playerState = MutableStateFlow(PlayerState())
     val state: StateFlow<PlayerState> = _playerState.asStateFlow()
@@ -142,9 +145,14 @@ class PlayerManager @Inject constructor(
                         errorMessage = null
                     )
                     updateDiagnostics(engine.engineName)
+                    val failedRequestId = lastPlaybackRequest?.id ?: return@collect
                     managerScope.launch {
                         Timber.w("Media3 playback failed before confirmation; attempting VLC recovery (%s)", errorCategory)
-                        switchEngineInternal(PlayerEngineType.VLC, replayRequest = true)
+                        switchEngineInternal(
+                            targetType = PlayerEngineType.VLC,
+                            replayRequest = true,
+                            expectedRequestId = failedRequestId
+                        )
                     }
                     return@collect
                 }
@@ -191,9 +199,14 @@ class PlayerManager @Inject constructor(
 
     private suspend fun switchEngineInternal(
         targetType: PlayerEngineType,
-        replayRequest: Boolean
+        replayRequest: Boolean,
+        expectedRequestId: Long? = null
     ) {
         switchMutex.withLock {
+            if (expectedRequestId != null && expectedRequestId != playbackRequestSequence.get()) {
+                Timber.d("Skipping stale automatic engine fallback request=%d", expectedRequestId)
+                return@withLock
+            }
             _switchState.value = EngineSwitchState.SWITCHING
             var engineBeingPrepared: PlayerEngine? = null
 
@@ -258,15 +271,20 @@ class PlayerManager @Inject constructor(
                 updateDiagnostics(finalEngine.engineName)
                 startCollectingState()
 
-                pendingPlaybackRequest?.let { request ->
-                    withContext(Dispatchers.Main.immediate) {
-                        finalEngine.play(
-                            url = request.url,
-                            startPosition = request.startPosition,
-                            profile = request.profile
-                        )
+                pendingPlaybackRequest
+                    ?.takeIf { request ->
+                        request.id == playbackRequestSequence.get() &&
+                            lastPlaybackRequest?.id == request.id
                     }
-                }
+                    ?.let { request ->
+                        withContext(Dispatchers.Main.immediate) {
+                            finalEngine.play(
+                                url = request.url,
+                                startPosition = request.startPosition,
+                                profile = request.profile
+                            )
+                        }
+                    }
 
                 engineBeingPrepared = null
                 _switchState.value = EngineSwitchState.SUCCESS
@@ -308,50 +326,78 @@ class PlayerManager @Inject constructor(
         startPosition: Long = 0L,
         profile: PlaybackProfile = PlaybackProfile.VOD
     ) {
+        val requestId = playbackRequestSequence.incrementAndGet()
         val settings = refreshSettingsCache()
         val profileKey = playbackProfileKey(url)
         val rememberedEngine = settingsDataStore.getPlaybackEngineProfile(profileKey)
             ?.let(PlayerEngineType::fromStoredValue)
         val preferredEngine = rememberedEngine
             ?: PlayerEngineType.fromStoredValue(settings.playerEngine)
+        if (requestId != playbackRequestSequence.get()) return
 
-        if (currentEngine != null && activeEngineTypeFor(currentEngine) != preferredEngine) {
-            switchEngineInternal(preferredEngine, replayRequest = false)
-        }
-
-        currentPlaybackProfileKey = profileKey
-        automaticFallbackAttempted = false
-        profilePersistedForRequest = false
-        hasConfirmedCurrentRequest = false
-        _recoveryState.value = PlaybackRecoveryState()
         val source = parsePlaybackSource(url)
         val (protocol, host) = playbackSourceSummary(url)
-        _diagnostics.value = PlaybackDiagnostics(
-            engineName = currentEngine?.engineName ?: "—",
-            streamProtocol = protocol,
-            streamHost = host,
-            requestHeaderNames = source.headers.keys,
-            recovery = _recoveryState.value
-        )
-        lastPlaybackRequest = PlaybackRequest(
+        val request = PlaybackRequest(
+            id = requestId,
             url = url,
             startPosition = startPosition,
             profile = profile
         )
-        withContext(Dispatchers.Main.immediate) {
-            val engine = currentEngine
-            if (engine == null) {
-                _playerState.value = PlayerState(
-                    playbackState = PlaybackState.ERROR,
-                    errorMessage = "Playback engine is not initialized",
-                    aspectRatioMode = preferredAspectRatio,
-                    videoQualityMode = preferredVideoQualityMode,
-                    playbackSpeed = defaultPlaybackSpeed
+
+        var engineSwitchAttempted = false
+        while (requestId == playbackRequestSequence.get()) {
+            val shouldSwitchEngine = switchMutex.withLock {
+                if (requestId != playbackRequestSequence.get()) {
+                    return@withLock false
+                }
+
+                val engine = currentEngine
+                if (shouldPreparePlaybackEngine(
+                        activeEngineType = activeEngineTypeFor(engine),
+                        preferredEngineType = preferredEngine,
+                        engineSwitchAttempted = engineSwitchAttempted
+                    )
+                ) {
+                    return@withLock true
+                }
+
+                currentPlaybackProfileKey = profileKey
+                automaticFallbackAttempted = false
+                profilePersistedForRequest = false
+                hasConfirmedCurrentRequest = false
+                _recoveryState.value = PlaybackRecoveryState()
+                _diagnostics.value = PlaybackDiagnostics(
+                    engineName = engine?.engineName ?: "—",
+                    streamProtocol = protocol,
+                    streamHost = host,
+                    requestHeaderNames = source.headers.keys,
+                    recovery = _recoveryState.value
                 )
-            } else {
-                applyCachedSettingsToEngine(engine)
-                engine.play(url, startPosition, profile)
+                lastPlaybackRequest = request
+
+                withContext(Dispatchers.Main.immediate) {
+                    if (requestId != playbackRequestSequence.get()) return@withContext
+
+                    if (engine == null) {
+                        _playerState.value = PlayerState(
+                            playbackState = PlaybackState.ERROR,
+                            errorMessage = "Playback engine is not initialized",
+                            aspectRatioMode = preferredAspectRatio,
+                            videoQualityMode = preferredVideoQualityMode,
+                            playbackSpeed = defaultPlaybackSpeed
+                        )
+                    } else {
+                        applyCachedSettingsToEngine(engine)
+                        engine.play(url, startPosition, profile)
+                    }
+                }
+                false
             }
+
+            if (!shouldSwitchEngine) return
+            if (requestId != playbackRequestSequence.get()) return
+            engineSwitchAttempted = true
+            switchEngineInternal(preferredEngine, replayRequest = false)
         }
     }
 
@@ -368,10 +414,13 @@ class PlayerManager @Inject constructor(
     }
 
     suspend fun stop() {
-        lastPlaybackRequest = null
-        currentPlaybackProfileKey = null
-        withContext(Dispatchers.Main.immediate) {
-            currentEngine?.stop()
+        playbackRequestSequence.incrementAndGet()
+        switchMutex.withLock {
+            lastPlaybackRequest = null
+            currentPlaybackProfileKey = null
+            withContext(Dispatchers.Main.immediate) {
+                currentEngine?.stop()
+            }
         }
     }
 
@@ -445,6 +494,7 @@ class PlayerManager @Inject constructor(
     }
 
     fun release() {
+        playbackRequestSequence.incrementAndGet()
         managerScope.launch(Dispatchers.Main.immediate) {
             try {
                 switchMutex.withLock {
@@ -605,6 +655,12 @@ internal fun engineSwitchStartPosition(
     profile: PlaybackProfile,
     currentPosition: Long
 ): Long = if (profile == PlaybackProfile.LIVE) 0L else currentPosition.coerceAtLeast(0L)
+
+internal fun shouldPreparePlaybackEngine(
+    activeEngineType: PlayerEngineType?,
+    preferredEngineType: PlayerEngineType,
+    engineSwitchAttempted: Boolean
+): Boolean = !engineSwitchAttempted && activeEngineType != preferredEngineType
 
 internal fun shouldAttemptAutomaticFallback(
     enabled: Boolean,
