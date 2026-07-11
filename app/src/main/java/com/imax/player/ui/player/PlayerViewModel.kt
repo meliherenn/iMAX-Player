@@ -32,7 +32,9 @@ import com.imax.player.data.repository.PlaylistRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -43,9 +45,10 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import timber.log.Timber
 
 data class PlayerSessionState(
@@ -133,8 +136,12 @@ class PlayerViewModel @Inject constructor(
     private var currentPlaybackCandidateIndex = 0
     private var currentStartPosition = 0L
     private var hasConfirmedCurrentContent = false
-    private var liveChannelSwitchJob: kotlinx.coroutines.Job? = null
-    private var pendingLiveChannel: Channel? = null
+    private var livePlaybackJob: Job? = null
+    private var contentPlaybackJob: Job? = null
+    private var httpRetryJob: Job? = null
+    private val playbackOperationMutex = Mutex()
+    private var liveNavigationAnchorChannelId: Long? = null
+    private var liveNavigationChannels: List<Channel> = emptyList()
     private var liveEpgAutoDiscoveryPlaylistId: Long? = null
     private var autoPlayNextTriggeredContentId: Long? = null
 
@@ -172,7 +179,10 @@ class PlayerViewModel @Inject constructor(
                 }
                 .distinctUntilChanged()
                 .collect { recovery ->
-                    if (recovery.playbackState == PlaybackState.ERROR && !retryManager.state.value.isRetrying) {
+                    if (recovery.playbackState == PlaybackState.ERROR &&
+                        !retryManager.state.value.isRetrying &&
+                        !isManagedLivePlaybackRunning()
+                    ) {
                         if (tryNextSeriesPlaybackCandidate()) {
                             return@collect
                         }
@@ -185,12 +195,19 @@ class PlayerViewModel @Inject constructor(
                         
                         if (isHttpError && httpRetryCount < maxHttpRetries) {
                             httpRetryCount++
-                            viewModelScope.launch {
+                            val failedContentId = currentContentId
+                            val failedUrl = currentUrl
+                            httpRetryJob?.cancel()
+                            httpRetryJob = viewModelScope.launch {
                                 delay(2000L * httpRetryCount)
                                 Timber.d("HTTP error retry $httpRetryCount/$maxHttpRetries")
-                                if (currentUrl.isNotBlank()) {
+                                if (
+                                    currentContentId == failedContentId &&
+                                    currentUrl == failedUrl &&
+                                    failedUrl.isNotBlank()
+                                ) {
                                     playerManager.play(
-                                        url = currentUrl,
+                                        url = failedUrl,
                                         startPosition = 0L,
                                         profile = currentPlaybackProfile()
                                     )
@@ -224,6 +241,8 @@ class PlayerViewModel @Inject constructor(
                     } else if (recovery.isPlaybackConfirmed) {
                         hasConfirmedCurrentContent = true
                         httpRetryCount = 0
+                        httpRetryJob?.cancel()
+                        httpRetryJob = null
                         retryManager.onPlaybackSuccess()
                     }
                 }
@@ -244,21 +263,23 @@ class PlayerViewModel @Inject constructor(
     }
 
     private fun maybeAutoPlayNextEpisode(snapshot: AutoPlayNextSnapshot) {
-        if (!currentContentType.equals(ContentType.SERIES.name, ignoreCase = true)) return
-        if (!settings.value.autoPlayNextEpisode) return
-
         val contentId = currentContentId.takeIf { it > 0L } ?: return
-        if (autoPlayNextTriggeredContentId == contentId) return
-
         val nextEpisode = session.value.nextEpisode ?: return
-        val reachedEnd = snapshot.playbackState == PlaybackState.ENDED
-        val activeNearEndState = snapshot.playbackState == PlaybackState.PLAYING ||
-            snapshot.playbackState == PlaybackState.BUFFERING
-        val nearlyEnded = snapshot.duration >= AUTO_PLAY_NEXT_MIN_DURATION_MS &&
-            snapshot.currentPosition >= snapshot.duration - AUTO_PLAY_NEXT_END_TOLERANCE_MS &&
-            activeNearEndState
-
-        if (!reachedEnd && !nearlyEnded) return
+        if (!shouldTriggerAutoPlayNextEpisode(
+                isSeriesPlayback = currentContentType.equals(ContentType.SERIES.name, ignoreCase = true),
+                autoPlayEnabled = settings.value.autoPlayNextEpisode,
+                transitionInProgress = contentPlaybackJob?.isActive == true,
+                contentId = contentId,
+                alreadyTriggeredContentId = autoPlayNextTriggeredContentId,
+                playbackState = snapshot.playbackState,
+                currentPosition = snapshot.currentPosition,
+                duration = snapshot.duration,
+                minimumDuration = AUTO_PLAY_NEXT_MIN_DURATION_MS,
+                endTolerance = AUTO_PLAY_NEXT_END_TOLERANCE_MS
+            )
+        ) {
+            return
+        }
 
         autoPlayNextTriggeredContentId = contentId
         Timber.d(
@@ -419,7 +440,29 @@ class PlayerViewModel @Inject constructor(
         currentGroupContext = groupContext
         autoPlayNextTriggeredContentId = null
 
-        viewModelScope.launch {
+        val isLiveContent = contentType.equals(ContentType.LIVE.name, ignoreCase = true)
+        liveNavigationAnchorChannelId = contentId.takeIf { isLiveContent && it > 0L }
+        retryManager.cancel()
+        httpRetryJob?.cancel()
+        httpRetryJob = null
+
+        val initializeAndPlay: suspend () -> Unit = {
+            // A previous live switch may finish its cancellation cleanup before this block
+            // acquires the operation mutex. Re-apply the latest route request afterwards so
+            // stale rollback state cannot become the active content identity.
+            currentOriginalUrl = url
+            currentUrl = resolvedUrl
+            currentPlaybackCandidates = playbackCandidates
+            currentPlaybackCandidateIndex = 0
+            currentStartPosition = 0L
+            hasConfirmedCurrentContent = false
+            currentTitle = title
+            currentContentId = contentId
+            currentContentType = contentType
+            currentGroupContext = groupContext
+            autoPlayNextTriggeredContentId = null
+            liveNavigationAnchorChannelId = contentId.takeIf { isLiveContent && it > 0L }
+
             val playbackSettings = settingsDataStore.settings.first()
             val effectiveStartPosition = playbackStartPosition(
                 requestedPosition = startPos,
@@ -435,31 +478,46 @@ class PlayerViewModel @Inject constructor(
             }
             refreshSessionContext(url, title, contentId, contentType, groupContext)
 
-            val playbackStarted = if (contentType.equals(ContentType.LIVE.name, ignoreCase = true)) {
+            val playbackStarted = if (isLiveContent) {
                 startLiveChannelPlayback(playbackCandidates, effectiveStartPosition)
             } else {
                 playerManager.play(
                     url = resolvedUrl,
                     startPosition = effectiveStartPosition,
-                    profile = currentPlaybackProfile()
+                    profile = playbackProfileFor(contentType)
                 )
                 true
             }
 
             if (
                 playbackStarted &&
-                contentType == ContentType.LIVE.name &&
+                isLiveContent &&
+                isCurrentPlaybackRequest(contentId, contentType, url) &&
                 contentId > 0L
             ) {
                 if (playbackSettings.rememberLastChannel) {
                     contentRepository.updateChannelLastWatched(contentId)
                 }
                 ensureLiveEpgSynced()
-            } else if (!playbackStarted) {
-                _liveChannelSwitch.value = LiveChannelSwitchState(
-                    errorMessage = state.value.errorMessage
-                        ?: buildPlaybackFailureMessage(title.ifBlank { "This channel" })
+            } else if (!playbackStarted && isCurrentPlaybackRequest(contentId, contentType, url)) {
+                publishLivePlaybackFailure(
+                    channelId = contentId,
+                    title = title,
+                    errorMessage = state.value.errorMessage,
+                    allowAutoRetry = playbackSettings.liveReconnectOnFailure
                 )
+            }
+        }
+
+        if (isLiveContent) {
+            contentPlaybackJob?.cancel()
+            contentPlaybackJob = null
+            launchLatestLivePlayback(initializeAndPlay)
+        } else {
+            livePlaybackJob?.cancel()
+            contentPlaybackJob?.cancel()
+            contentPlaybackJob = viewModelScope.launch {
+                playbackOperationMutex.withLock { initializeAndPlay() }
             }
         }
     }
@@ -561,26 +619,45 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun retryCurrent() {
-        viewModelScope.launch {
-            clearLiveChannelSwitchError()
-            val startPosition = if (currentContentType == ContentType.LIVE.name) 0L else state.value.currentPosition
-            if (currentContentType == ContentType.LIVE.name) {
+        val failedChannel = if (currentContentType == ContentType.LIVE.name) {
+            val failedTargetId = _liveChannelSwitch.value.targetChannelId
+            liveNavigationChannels.firstOrNull { it.id == failedTargetId }
+                ?: session.value.availableChannels.firstOrNull { it.id == failedTargetId }
+        } else {
+            null
+        }
+
+        if (failedChannel != null) {
+            requestLiveChannel(failedChannel, cancelAutomaticRetry = false)
+            return
+        }
+
+        if (currentContentType == ContentType.LIVE.name) {
+            launchLatestLivePlayback {
+                clearLiveChannelSwitchError()
                 val candidates = currentPlaybackCandidates.ifEmpty {
                     resolvePlaybackCandidates(currentOriginalUrl.ifBlank { currentUrl }, currentContentType)
                 }
-                val started = startLiveChannelPlayback(candidates, startPosition)
+                val started = startLiveChannelPlayback(candidates, startPosition = 0L)
                 if (!started) {
-                    _liveChannelSwitch.value = LiveChannelSwitchState(
-                        errorMessage = state.value.errorMessage
-                            ?: buildPlaybackFailureMessage(currentTitle.ifBlank { "This channel" })
+                    publishLivePlaybackFailure(
+                        channelId = currentContentId,
+                        title = currentTitle,
+                        errorMessage = state.value.errorMessage,
+                        allowAutoRetry = false
                     )
                 }
-            } else {
-                playerManager.play(
-                    url = currentUrl,
-                    startPosition = startPosition,
-                    profile = currentPlaybackProfile()
-                )
+            }
+        } else {
+            contentPlaybackJob?.cancel()
+            contentPlaybackJob = viewModelScope.launch {
+                playbackOperationMutex.withLock {
+                    playerManager.play(
+                        url = currentUrl,
+                        startPosition = state.value.currentPosition,
+                        profile = currentPlaybackProfile()
+                    )
+                }
             }
         }
     }
@@ -594,37 +671,43 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun playNextChannel() {
-        session.value.nextChannel?.let(::playChannel)
+        adjacentLiveChannel(offset = 1)?.let(::playChannel)
     }
 
     fun playPreviousChannel() {
-        session.value.previousChannel?.let(::playChannel)
+        adjacentLiveChannel(offset = -1)?.let(::playChannel)
     }
 
     fun playChannel(channel: Channel) {
+        requestLiveChannel(channel, cancelAutomaticRetry = true)
+    }
+
+    private fun requestLiveChannel(channel: Channel, cancelAutomaticRetry: Boolean) {
+        val switchState = _liveChannelSwitch.value
         if (
             currentContentType == ContentType.LIVE.name &&
-            (currentContentId == channel.id || session.value.currentChannel?.id == channel.id)
+            !switchState.isSwitching &&
+            switchState.errorMessage == null &&
+            currentContentId == channel.id &&
+            session.value.currentChannel?.id == channel.id
         ) {
             Timber.d("LivePlayback playChannel ignored; already on channel=%s", channel.name)
             return
         }
 
-        clearLiveChannelSwitchError()
-        if (_liveChannelSwitch.value.isSwitching) {
-            Timber.d(
-                "LivePlayback queueing pending channel while switching current=%s pending=%s",
-                _liveChannelSwitch.value.targetTitle,
-                channel.name
-            )
-            pendingLiveChannel = channel
-            return
+        if (cancelAutomaticRetry) {
+            retryManager.cancel()
         }
-
-        Timber.d("LivePlayback scheduling channel switch to %s", channel.name)
-        liveChannelSwitchJob?.cancel()
-        liveChannelSwitchJob = viewModelScope.launch(Dispatchers.IO) {
-            processLiveChannelSwitchQueue(channel)
+        httpRetryJob?.cancel()
+        httpRetryJob = null
+        liveNavigationAnchorChannelId = channel.id
+        val navigationChannels = liveNavigationChannelsFor(channel)
+        applyLiveNavigationContext(channel, navigationChannels)
+        clearLiveChannelSwitchError()
+        Timber.d("LivePlayback scheduling latest channel switch to %s", channel.name)
+        launchLatestLivePlayback {
+            applyLiveNavigationContext(channel, navigationChannels)
+            switchLiveChannel(channel)
         }
     }
 
@@ -632,40 +715,39 @@ class PlayerViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             saveProgressInternal()
         }
+        livePlaybackJob?.cancel()
+        contentPlaybackJob?.cancel()
+        httpRetryJob?.cancel()
+        retryManager.cancel()
         onBack()
         playerManager.release()
     }
 
     override fun onCleared() {
         super.onCleared()
-        liveChannelSwitchJob?.cancel()
+        livePlaybackJob?.cancel()
+        contentPlaybackJob?.cancel()
+        httpRetryJob?.cancel()
         saveProgress()
         retryManager.cancel()
         playerManager.release()
     }
 
     private fun playEpisode(episode: Episode) {
-        viewModelScope.launch {
-            val series = session.value.series ?: contentRepository.getSeriesById(episode.seriesId)
-            switchToContent(
-                url = episode.streamUrl,
-                title = buildEpisodePlayerTitle(series?.name.orEmpty(), episode),
-                contentId = episode.id,
-                contentType = ContentType.SERIES.name,
-                startPosition = episode.lastPosition,
-                groupContext = ""
-            )
-        }
-    }
-
-    private suspend fun processLiveChannelSwitchQueue(initialChannel: Channel) {
-        var nextChannel: Channel? = initialChannel
-
-        while (nextChannel != null) {
-            Timber.d("LivePlayback processing queued channel=%s", nextChannel.name)
-            pendingLiveChannel = null
-            switchLiveChannel(nextChannel)
-            nextChannel = pendingLiveChannel?.takeIf { it.id != currentContentId }
+        livePlaybackJob?.cancel()
+        contentPlaybackJob?.cancel()
+        contentPlaybackJob = viewModelScope.launch {
+            playbackOperationMutex.withLock {
+                val series = session.value.series ?: contentRepository.getSeriesById(episode.seriesId)
+                switchToContent(
+                    url = episode.streamUrl,
+                    title = buildEpisodePlayerTitle(series?.name.orEmpty(), episode),
+                    contentId = episode.id,
+                    contentType = ContentType.SERIES.name,
+                    startPosition = episode.lastPosition,
+                    groupContext = ""
+                )
+            }
         }
     }
 
@@ -698,7 +780,12 @@ class PlayerViewModel @Inject constructor(
         currentContentId = contentId
         currentContentType = contentType
         currentGroupContext = groupContext
-        autoPlayNextTriggeredContentId = null
+        liveNavigationAnchorChannelId = contentId.takeIf {
+            contentType.equals(ContentType.LIVE.name, ignoreCase = true) && it > 0L
+        }
+        retryManager.cancel()
+        httpRetryJob?.cancel()
+        httpRetryJob = null
 
         refreshSessionContext(resolvedUrl, title, contentId, contentType, groupContext)
         playerManager.play(
@@ -706,6 +793,7 @@ class PlayerViewModel @Inject constructor(
             startPosition = effectiveStartPosition,
             profile = playbackProfileFor(contentType)
         )
+        autoPlayNextTriggeredContentId = null
 
         if (
             contentType == ContentType.LIVE.name &&
@@ -717,8 +805,6 @@ class PlayerViewModel @Inject constructor(
     }
 
     private suspend fun switchLiveChannel(channel: Channel) {
-        if (_liveChannelSwitch.value.isSwitching) return
-
         val previousUrl = currentUrl
         val previousOriginalUrl = currentOriginalUrl
         val previousTitle = currentTitle
@@ -726,6 +812,9 @@ class PlayerViewModel @Inject constructor(
         val previousContentType = currentContentType
         val previousGroupContext = currentGroupContext
         val previousPlaybackCandidates = currentPlaybackCandidates
+        val previousPlaybackCandidateIndex = currentPlaybackCandidateIndex
+        val previousStartPosition = currentStartPosition
+        val previousPlaybackWasConfirmed = hasConfirmedCurrentContent || state.value.isPlaybackConfirmed
         val previousSession = session.value
         val targetGroupContext = channel.groupTitle.ifBlank { currentGroupContext }
         val playbackCandidates = resolvePlaybackCandidates(channel.streamUrl, ContentType.LIVE.name)
@@ -739,35 +828,32 @@ class PlayerViewModel @Inject constructor(
         var switchErrorMessage: String? = null
 
         try {
-            coroutineScope {
-                currentOriginalUrl = channel.streamUrl
-                currentUrl = playbackCandidates.firstOrNull().orEmpty()
-                currentPlaybackCandidates = playbackCandidates
-                currentPlaybackCandidateIndex = 0
-                currentStartPosition = 0L
-                hasConfirmedCurrentContent = false
-                currentTitle = channel.name
-                currentContentId = channel.id
-                currentContentType = ContentType.LIVE.name
-                currentGroupContext = targetGroupContext
+            currentOriginalUrl = channel.streamUrl
+            currentUrl = playbackCandidates.firstOrNull().orEmpty()
+            currentPlaybackCandidates = playbackCandidates
+            currentPlaybackCandidateIndex = 0
+            currentStartPosition = 0L
+            hasConfirmedCurrentContent = false
+            currentTitle = channel.name
+            currentContentId = channel.id
+            currentContentType = ContentType.LIVE.name
+            currentGroupContext = targetGroupContext
 
-                val started = startLiveChannelPlayback(playbackCandidates)
-                if (!started) {
-                    throw IllegalStateException("Live channel switch did not reach a stable playback state")
-                }
+            val started = startLiveChannelPlayback(playbackCandidates)
+            if (!started) {
+                throw IllegalStateException("Live channel switch did not reach a stable playback state")
+            }
 
-                _liveChannelSwitch.value = LiveChannelSwitchState()
-
-                refreshSessionContext(
-                    url = channel.streamUrl,
-                    title = channel.name,
-                    contentId = channel.id,
-                    contentType = ContentType.LIVE.name,
-                    groupContext = targetGroupContext
-                )
-                if (settingsDataStore.settings.first().rememberLastChannel) {
-                    contentRepository.updateChannelLastWatched(channel.id)
-                }
+            refreshSessionContext(
+                url = channel.streamUrl,
+                title = channel.name,
+                contentId = channel.id,
+                contentType = ContentType.LIVE.name,
+                groupContext = targetGroupContext
+            )
+            liveNavigationAnchorChannelId = channel.id
+            if (settingsDataStore.settings.first().rememberLastChannel) {
+                contentRepository.updateChannelLastWatched(channel.id)
             }
         } catch (cancelled: CancellationException) {
             currentOriginalUrl = previousOriginalUrl
@@ -777,6 +863,9 @@ class PlayerViewModel @Inject constructor(
             currentContentType = previousContentType
             currentGroupContext = previousGroupContext
             currentPlaybackCandidates = previousPlaybackCandidates
+            currentPlaybackCandidateIndex = previousPlaybackCandidateIndex
+            currentStartPosition = previousStartPosition
+            hasConfirmedCurrentContent = previousPlaybackWasConfirmed
             _session.value = previousSession
             throw cancelled
         } catch (_: Exception) {
@@ -787,10 +876,13 @@ class PlayerViewModel @Inject constructor(
             currentContentType = previousContentType
             currentGroupContext = previousGroupContext
             currentPlaybackCandidates = previousPlaybackCandidates
+            currentPlaybackCandidateIndex = previousPlaybackCandidateIndex
+            currentStartPosition = previousStartPosition
+            hasConfirmedCurrentContent = previousPlaybackWasConfirmed
             _session.value = previousSession
             switchErrorMessage = state.value.errorMessage ?: buildPlaybackFailureMessage(channel.name)
 
-            if (previousUrl.isNotBlank()) {
+            if (previousPlaybackWasConfirmed && previousUrl.isNotBlank()) {
                 playerManager.play(
                     url = previousUrl,
                     startPosition = 0L,
@@ -801,8 +893,100 @@ class PlayerViewModel @Inject constructor(
             _liveChannelSwitch.value = if (switchErrorMessage.isNullOrBlank()) {
                 LiveChannelSwitchState()
             } else {
-                LiveChannelSwitchState(errorMessage = switchErrorMessage)
+                LiveChannelSwitchState(
+                    targetChannelId = channel.id,
+                    targetTitle = channel.name,
+                    errorMessage = switchErrorMessage
+                )
             }
+        }
+    }
+
+    private fun launchLatestLivePlayback(block: suspend () -> Unit) {
+        livePlaybackJob?.cancel()
+        val nextJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            playbackOperationMutex.withLock { block() }
+        }
+        livePlaybackJob = nextJob
+        nextJob.start()
+    }
+
+    private fun isManagedLivePlaybackRunning(): Boolean {
+        return currentContentType.equals(ContentType.LIVE.name, ignoreCase = true) &&
+            livePlaybackJob?.isActive == true
+    }
+
+    private fun isCurrentPlaybackRequest(
+        contentId: Long,
+        contentType: String,
+        originalUrl: String
+    ): Boolean {
+        return currentContentId == contentId &&
+            currentContentType.equals(contentType, ignoreCase = true) &&
+            currentOriginalUrl == originalUrl
+    }
+
+    private fun adjacentLiveChannel(offset: Int): Channel? {
+        val currentChannelId = session.value.currentChannel?.id
+            ?: currentContentId.takeIf { currentContentType == ContentType.LIVE.name }
+        val anchorChannelId = liveNavigationAnchor(
+            currentChannelId = currentChannelId,
+            switchingTargetChannelId = _liveChannelSwitch.value.targetChannelId,
+            latestRequestedChannelId = liveNavigationAnchorChannelId
+        )
+        val channels = liveNavigationChannels.takeIf { navigationChannels ->
+            navigationChannels.any { it.id == anchorChannelId }
+        } ?: session.value.availableChannels
+        return adjacentLiveChannel(
+            channels = channels,
+            anchorChannelId = anchorChannelId,
+            offset = offset
+        )
+    }
+
+    private fun liveNavigationChannelsFor(channel: Channel): List<Channel> {
+        return liveNavigationChannelsForTarget(
+            targetChannel = channel,
+            browserChannels = _channelBrowserChannels.value,
+            retainedChannels = liveNavigationChannels,
+            sessionChannels = session.value.availableChannels
+        )
+    }
+
+    private fun applyLiveNavigationContext(channel: Channel, channels: List<Channel>) {
+        val targetIndex = channels.indexOfFirst { it.id == channel.id }
+        if (targetIndex < 0) return
+
+        liveNavigationChannels = channels
+        _session.value = _session.value.copy(
+            previousChannel = channels.getOrNull(targetIndex - 1),
+            nextChannel = channels.getOrNull(targetIndex + 1),
+            availableChannels = channels,
+            liveGroup = channel.groupTitle.ifBlank { _session.value.liveGroup }
+        )
+    }
+
+    private fun publishLivePlaybackFailure(
+        channelId: Long,
+        title: String,
+        errorMessage: String?,
+        allowAutoRetry: Boolean
+    ) {
+        val resolvedTitle = title.ifBlank { "This channel" }
+        val resolvedError = errorMessage ?: buildPlaybackFailureMessage(resolvedTitle)
+        liveNavigationAnchorChannelId = channelId.takeIf { it > 0L }
+        _liveChannelSwitch.value = LiveChannelSwitchState(
+            targetChannelId = channelId.takeIf { it > 0L },
+            targetTitle = title,
+            errorMessage = resolvedError
+        )
+
+        if (allowAutoRetry && !isNonRetryablePlaybackError(resolvedError)) {
+            retryManager.startRetry(
+                errorMessage = resolvedError,
+                onRetry = { retryCurrent() },
+                onExhausted = { Timber.w("Auto-retry exhausted") }
+            )
         }
     }
 
@@ -951,6 +1135,9 @@ class PlayerViewModel @Inject constructor(
         }
 
         _session.value = updatedSession
+        if (contentType.equals(ContentType.LIVE.name, ignoreCase = true)) {
+            liveNavigationChannels = updatedSession.availableChannels
+        }
     }
 
     private suspend fun saveProgressInternal() {
@@ -1318,6 +1505,58 @@ class PlayerViewModel @Inject constructor(
             prefix
         }
     }
+}
+
+internal fun liveNavigationAnchor(
+    currentChannelId: Long?,
+    switchingTargetChannelId: Long?,
+    latestRequestedChannelId: Long?
+): Long? = latestRequestedChannelId ?: switchingTargetChannelId ?: currentChannelId
+
+internal fun adjacentLiveChannel(
+    channels: List<Channel>,
+    anchorChannelId: Long?,
+    offset: Int
+): Channel? {
+    if (anchorChannelId == null || offset == 0) return null
+    val anchorIndex = channels.indexOfFirst { it.id == anchorChannelId }
+    if (anchorIndex < 0) return null
+    return channels.getOrNull(anchorIndex + offset)
+}
+
+internal fun liveNavigationChannelsForTarget(
+    targetChannel: Channel,
+    browserChannels: List<Channel>,
+    retainedChannels: List<Channel>,
+    sessionChannels: List<Channel>
+): List<Channel> = when {
+    browserChannels.any { it.id == targetChannel.id } -> browserChannels
+    retainedChannels.any { it.id == targetChannel.id } -> retainedChannels
+    sessionChannels.any { it.id == targetChannel.id } -> sessionChannels
+    else -> listOf(targetChannel)
+}
+
+internal fun shouldTriggerAutoPlayNextEpisode(
+    isSeriesPlayback: Boolean,
+    autoPlayEnabled: Boolean,
+    transitionInProgress: Boolean,
+    contentId: Long,
+    alreadyTriggeredContentId: Long?,
+    playbackState: PlaybackState,
+    currentPosition: Long,
+    duration: Long,
+    minimumDuration: Long,
+    endTolerance: Long
+): Boolean {
+    if (!isSeriesPlayback || !autoPlayEnabled || transitionInProgress || contentId <= 0L) return false
+    if (alreadyTriggeredContentId == contentId) return false
+    if (playbackState == PlaybackState.ENDED) return true
+
+    val activeNearEndState = playbackState == PlaybackState.PLAYING ||
+        playbackState == PlaybackState.BUFFERING
+    return duration >= minimumDuration &&
+        currentPosition >= duration - endTolerance &&
+        activeNearEndState
 }
 
 internal fun seriesPlaybackCandidates(url: String): List<String> {

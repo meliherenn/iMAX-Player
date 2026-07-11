@@ -123,6 +123,9 @@ fun PlayerScreen(
     val isLivePlayback = contentType == ContentType.LIVE.name || session.currentChannel != null
     val isSeriesPlayback = contentType == ContentType.SERIES.name || session.currentEpisode != null
     val isChannelSwitching = liveChannelSwitch.isSwitching
+    val liveChannelAnchorId = liveChannelSwitch.targetChannelId ?: session.currentChannel?.id ?: contentId
+    val previousLiveChannel = adjacentLiveChannel(session.availableChannels, liveChannelAnchorId, -1)
+    val nextLiveChannel = adjacentLiveChannel(session.availableChannels, liveChannelAnchorId, 1)
     val showSwitchingOverlay = isChannelSwitching && !playerState.isPlaybackConfirmed
     val showBufferingOverlay = playerState.playbackState == PlaybackState.BUFFERING &&
         !playerState.isPlaybackConfirmed
@@ -286,7 +289,7 @@ fun PlayerScreen(
                 controlsVisible = true
             }
             showSettingsSheet -> showSettingsSheet = false
-            showChannelSheet && !isChannelSwitching -> showChannelSheet = false
+            showChannelSheet -> showChannelSheet = false
             else -> viewModel.exitPlayer(onBack)
         }
     }
@@ -307,7 +310,7 @@ fun PlayerScreen(
                                 Key.DirectionRight -> { viewModel.seekForward(); controlsVisible = true; true }
                                 Key.DirectionLeft -> { viewModel.seekBackward(); controlsVisible = true; true }
                                 Key.DirectionUp -> {
-                                    if (!controlsVisible && isLivePlayback && !isChannelSwitching) {
+                                    if (!controlsVisible && isLivePlayback) {
                                         viewModel.playNextChannel()
                                         true
                                     } else {
@@ -315,7 +318,7 @@ fun PlayerScreen(
                                     }
                                 }
                                 Key.DirectionDown -> {
-                                    if (!controlsVisible && isLivePlayback && !isChannelSwitching) {
+                                    if (!controlsVisible && isLivePlayback) {
                                         viewModel.playPreviousChannel()
                                         true
                                     } else {
@@ -708,7 +711,7 @@ fun PlayerScreen(
 
         // Controls overlay — hidden in PiP mode
         AnimatedVisibility(
-            visible = controlsVisible && !isPipMode && !isChannelSwitching,
+            visible = controlsVisible && !isPipMode && (!isChannelSwitching || isLivePlayback),
             enter = fadeIn(tween(200)),
             exit = fadeOut(tween(300))
         ) {
@@ -755,12 +758,7 @@ fun PlayerScreen(
                             icon = Icons.AutoMirrored.Filled.List,
                             contentDescription = stringResource(R.string.channel_list),
                             size = 22.dp,
-                            onClick = {
-                                if (!isChannelSwitching) {
-                                    showChannelSheet = true
-                                }
-                            },
-                            modifier = Modifier.alpha(if (isChannelSwitching) 0.45f else 1f)
+                            onClick = { showChannelSheet = true }
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                     }
@@ -777,13 +775,9 @@ fun PlayerScreen(
                             icon = Icons.Filled.SkipPrevious,
                             contentDescription = stringResource(R.string.previous_channel),
                             size = 40.dp,
-                            onClick = {
-                                if (!isChannelSwitching) {
-                                    viewModel.playPreviousChannel()
-                                }
-                            },
+                            onClick = { viewModel.playPreviousChannel() },
                             modifier = Modifier.alpha(
-                                if (session.previousChannel != null && !isChannelSwitching) 1f else 0.45f
+                                if (previousLiveChannel != null) 1f else 0.45f
                             )
                         )
                     } else {
@@ -812,13 +806,9 @@ fun PlayerScreen(
                             icon = Icons.Filled.SkipNext,
                             contentDescription = stringResource(R.string.next_channel),
                             size = 40.dp,
-                            onClick = {
-                                if (!isChannelSwitching) {
-                                    viewModel.playNextChannel()
-                                }
-                            },
+                            onClick = { viewModel.playNextChannel() },
                             modifier = Modifier.alpha(
-                                if (session.nextChannel != null && !isChannelSwitching) 1f else 0.45f
+                                if (nextLiveChannel != null) 1f else 0.45f
                             )
                         )
                     } else {
@@ -890,12 +880,7 @@ fun PlayerScreen(
                                 icon = Icons.AutoMirrored.Filled.List,
                                 contentDescription = stringResource(R.string.channel_list),
                                 label = session.liveGroup.ifBlank { stringResource(R.string.channels) },
-                                onClick = {
-                                    if (!isChannelSwitching) {
-                                        showChannelSheet = true
-                                    }
-                                },
-                                modifier = Modifier.alpha(if (isChannelSwitching) 0.45f else 1f)
+                                onClick = { showChannelSheet = true }
                             )
                         }
 
@@ -1083,16 +1068,10 @@ fun PlayerScreen(
         ChannelSwitchSheet(
             channels = session.availableChannels,
             currentChannelId = liveChannelSwitch.targetChannelId ?: session.currentChannel?.id ?: contentId,
-            isSwitching = isChannelSwitching,
             isTv = isTv,
             epgPrograms = channelListEpgPrograms,
-            onDismiss = {
-                if (!isChannelSwitching) {
-                    showChannelSheet = false
-                }
-            },
+            onDismiss = { showChannelSheet = false },
             onChannelSelected = { channel ->
-                if (isChannelSwitching) return@ChannelSwitchSheet
                 showChannelSheet = false
                 controlsVisible = false
                 viewModel.playChannel(channel)
@@ -1716,7 +1695,6 @@ private fun episodeLabel(episode: Episode): String {
 private fun ChannelSwitchSheet(
     channels: List<Channel>,
     currentChannelId: Long,
-    isSwitching: Boolean,
     isTv: Boolean,
     epgPrograms: Map<Long, com.imax.player.data.parser.EpgProgram>,
     onDismiss: () -> Unit,
@@ -1787,7 +1765,7 @@ private fun ChannelSwitchSheet(
                                             clip = false
                                         }
                                         .clickable(
-                                            enabled = !isCurrent && !isSwitching,
+                                            enabled = !isCurrent,
                                             interactionSource = interactionSource,
                                             indication = null
                                         ) { onChannelSelected(channel) }
@@ -1875,8 +1853,8 @@ private fun ChannelSwitchSheet(
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable(enabled = !isCurrent && !isSwitching) { onChannelSelected(channel) }
-                            .alpha(if (!isCurrent && !isSwitching) 1f else 0.72f)
+                            .clickable(enabled = !isCurrent) { onChannelSelected(channel) }
+                            .alpha(if (!isCurrent) 1f else 0.72f)
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),

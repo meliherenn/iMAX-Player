@@ -343,6 +343,17 @@ fun TvPlayerScreen(
     val isLivePlayback = contentType == ContentType.LIVE.name || session.currentChannel != null
     val isSeriesPlayback = contentType == ContentType.SERIES.name || session.currentEpisode != null
     val isChannelSwitching = liveChannelSwitch.isSwitching
+    val liveChannelAnchorId = liveChannelSwitch.targetChannelId ?: session.currentChannel?.id ?: contentId
+    val previousLiveChannel = com.imax.player.ui.player.adjacentLiveChannel(
+        session.availableChannels,
+        liveChannelAnchorId,
+        -1
+    )
+    val nextLiveChannel = com.imax.player.ui.player.adjacentLiveChannel(
+        session.availableChannels,
+        liveChannelAnchorId,
+        1
+    )
     val showSwitchingOverlay = isChannelSwitching && !playerState.isPlaybackConfirmed
     val showBlockingPlaybackOverlay = !playerReady ||
         (playerState.playbackState == PlaybackState.BUFFERING && !playerState.isPlaybackConfirmed) ||
@@ -751,9 +762,7 @@ fun TvPlayerScreen(
 
         registerInteraction()
         if (isLivePlayback) {
-            if (isChannelSwitching) return true
-
-            val targetChannel = session.previousChannel
+            val targetChannel = previousLiveChannel
             Timber.tag(TV_PLAYER_LOG_TAG).d(
                 "remote previous live current=%s target=%s switching=%s",
                 session.currentChannel?.name,
@@ -780,9 +789,7 @@ fun TvPlayerScreen(
 
         registerInteraction()
         if (isLivePlayback) {
-            if (isChannelSwitching) return true
-
-            val targetChannel = session.nextChannel
+            val targetChannel = nextLiveChannel
             Timber.tag(TV_PLAYER_LOG_TAG).d(
                 "remote next live current=%s target=%s switching=%s",
                 session.currentChannel?.name,
@@ -1020,8 +1027,8 @@ fun TvPlayerScreen(
                 isChannelSwitching = isChannelSwitching,
                 currentEpgProgram = currentEpgProgram,
                 nextEpgProgram = nextEpgProgram,
-                hasPreviousChannel = session.previousChannel != null,
-                hasNextChannel = session.nextChannel != null,
+                hasPreviousChannel = previousLiveChannel != null,
+                hasNextChannel = nextLiveChannel != null,
                 hasPreviousEpisode = session.previousEpisode != null,
                 hasNextEpisode = session.nextEpisode != null,
                 overlayActionRequesters = overlayActionRequesters,

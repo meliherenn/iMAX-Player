@@ -163,9 +163,12 @@ class ExoPlayerEngine @Inject constructor(
                 startPosition = startPosition
             )
 
+            // Close the gate before replacing the source. setMediaSource() may synchronously
+            // publish an empty Tracks snapshot for the previous item; that callback must never
+            // be followed by another playWhenReady=false assignment that pauses the new item.
+            exoPlayer.playWhenReady = false
             exoPlayer.setMediaSource(buildMediaSource(mediaItem, source))
             exoPlayer.volume = 1f
-            exoPlayer.playWhenReady = false
             exoPlayer.prepare()
 
             if (startPosition > 0L) {
@@ -878,11 +881,11 @@ class ExoPlayerEngine @Inject constructor(
         val exoPlayer = player ?: return
         val request = pendingPlaybackRequest ?: return
 
-        val canStartPlayback = when {
-            hasVideoTrack -> surfaceReady
-            hasAudioTrack -> true
-            else -> surfaceReady
-        }
+        val canStartPlayback = shouldOpenPlaybackGate(
+            hasVideoTrack = hasVideoTrack,
+            hasAudioTrack = hasAudioTrack,
+            surfaceReady = surfaceReady
+        )
 
         if (!canStartPlayback) {
             exoPlayer.playWhenReady = false
@@ -1280,4 +1283,14 @@ class ExoPlayerEngine @Inject constructor(
             )
         }
     }
+}
+
+internal fun shouldOpenPlaybackGate(
+    hasVideoTrack: Boolean,
+    hasAudioTrack: Boolean,
+    surfaceReady: Boolean
+): Boolean = when {
+    hasVideoTrack -> surfaceReady
+    hasAudioTrack -> true
+    else -> false
 }
