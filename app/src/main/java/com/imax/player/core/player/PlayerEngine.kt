@@ -54,7 +54,13 @@ data class TrackInfo(
     val index: Int,
     val name: String,
     val language: String = "",
-    val isSelected: Boolean = false
+    val isSelected: Boolean = false,
+    val codec: String = "",
+    val channelCount: Int = 0,
+    val role: String = "",
+    val isDefault: Boolean = false,
+    val isForced: Boolean = false,
+    val isHearingImpaired: Boolean = false
 )
 
 /**
@@ -79,6 +85,7 @@ data class PlayerState(
     val currentPosition: Long = 0,
     val duration: Long = 0,
     val bufferedPosition: Long = 0,
+    val isSeekable: Boolean = false,
     val playbackSpeed: Float = 1f,
     val audioTracks: List<TrackInfo> = emptyList(),
     val subtitleTracks: List<TrackInfo> = emptyList(),
@@ -134,4 +141,85 @@ interface PlayerEngine {
         preferHwDecoding: Boolean,
         allowQualityFallback: Boolean = true
     ) {}
+}
+
+/**
+ * Resolves an absolute seek request against the latest engine state. A null result means the
+ * current stream has no finite seek window (the usual case for live IPTV).
+ */
+internal fun resolveSeekPosition(
+    requestedPosition: Long,
+    duration: Long,
+    isSeekable: Boolean
+): Long? = if (isSeekable && duration > 0L) {
+    requestedPosition.coerceIn(0L, duration)
+} else {
+    null
+}
+
+internal fun resolveRelativeSeekPosition(
+    currentPosition: Long,
+    deltaMs: Long,
+    duration: Long,
+    isSeekable: Boolean
+): Long? {
+    val requested = when {
+        deltaMs > 0L && currentPosition > Long.MAX_VALUE - deltaMs -> Long.MAX_VALUE
+        deltaMs < 0L && currentPosition < Long.MIN_VALUE - deltaMs -> Long.MIN_VALUE
+        else -> currentPosition + deltaMs
+    }
+    return resolveSeekPosition(requested, duration, isSeekable)
+}
+
+internal enum class TrackKind(val fallbackLabel: String) {
+    AUDIO("Audio"),
+    SUBTITLE("Subtitle")
+}
+
+/** Builds a non-empty title without dropping tracks whose provider metadata is incomplete. */
+internal fun buildTrackTitle(
+    kind: TrackKind,
+    ordinal: Int,
+    label: String?,
+    language: String?,
+    isDefault: Boolean = false,
+    isForced: Boolean = false,
+    isHearingImpaired: Boolean = false,
+    role: String? = null
+): String {
+    val base = label?.trim().takeUnless { it.isNullOrBlank() }
+        ?: language?.trim().takeUnless { it.isNullOrBlank() || it.equals("und", ignoreCase = true) }
+        ?: "${kind.fallbackLabel} $ordinal"
+    val qualifiers = buildList {
+        role?.trim()?.takeIf { it.isNotBlank() }?.let(::add)
+        if (isDefault) add("Default")
+        if (isForced) add("Forced")
+        if (isHearingImpaired) add("CC")
+    }
+    return if (qualifiers.isEmpty()) base else "$base (${qualifiers.joinToString()})"
+}
+
+/**
+ * Providers often expose several tracks with the same label/language. Keep every selectable
+ * entry and make duplicates deterministic using codec, channel count, then ordinal.
+ */
+internal fun disambiguateTrackNames(tracks: List<TrackInfo>): List<TrackInfo> {
+    val duplicateNames = tracks
+        .groupingBy { it.name.trim().lowercase() }
+        .eachCount()
+        .filterValues { it > 1 }
+        .keys
+    if (duplicateNames.isEmpty()) return tracks
+
+    return tracks.mapIndexed { ordinal, track ->
+        if (track.name.trim().lowercase() !in duplicateNames) {
+            track
+        } else {
+            val details = buildList {
+                track.codec.trim().takeIf { it.isNotBlank() }?.uppercase()?.let(::add)
+                if (track.channelCount > 0) add("${track.channelCount}ch")
+            }.ifEmpty { listOf("#${ordinal + 1}") }
+            track.copy(name = "${track.name} • ${details.joinToString(" • ")}")
+        }
+    }
 }
