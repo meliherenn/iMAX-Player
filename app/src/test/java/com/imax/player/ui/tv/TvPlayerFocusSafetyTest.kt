@@ -6,6 +6,60 @@ import org.junit.Test
 class TvPlayerFocusSafetyTest {
 
     @Test
+    fun `hidden vod direction is owned by seek without opening overlay navigation`() {
+        assertThat(
+            tvPlayerHiddenDirectionalAction(
+                isLivePlayback = false,
+                isSeekable = true,
+                direction = TvPlayerPanelDirection.LEFT
+            )
+        ).isEqualTo(TvPlayerHiddenDirectionalAction.SEEK_BACKWARD)
+        assertThat(
+            tvPlayerHiddenDirectionalAction(
+                isLivePlayback = false,
+                isSeekable = true,
+                direction = TvPlayerPanelDirection.RIGHT
+            )
+        ).isEqualTo(TvPlayerHiddenDirectionalAction.SEEK_FORWARD)
+    }
+
+    @Test
+    fun `hidden live directions preserve channel and epg navigation`() {
+        assertThat(
+            tvPlayerHiddenDirectionalAction(
+                isLivePlayback = true,
+                isSeekable = false,
+                direction = TvPlayerPanelDirection.LEFT
+            )
+        ).isEqualTo(TvPlayerHiddenDirectionalAction.OPEN_CHANNELS)
+        assertThat(
+            tvPlayerHiddenDirectionalAction(
+                isLivePlayback = true,
+                isSeekable = false,
+                direction = TvPlayerPanelDirection.RIGHT
+            )
+        ).isEqualTo(TvPlayerHiddenDirectionalAction.OPEN_EPG)
+    }
+
+    @Test
+    fun `hidden non seekable vod consumes direction without a seek action`() {
+        assertThat(
+            tvPlayerHiddenDirectionalAction(
+                isLivePlayback = false,
+                isSeekable = false,
+                direction = TvPlayerPanelDirection.RIGHT
+            )
+        ).isEqualTo(TvPlayerHiddenDirectionalAction.NONE)
+    }
+
+    @Test
+    fun `tv seek step label rounds partial seconds up`() {
+        assertThat(tvSeekStepSeconds(10_000L)).isEqualTo(10L)
+        assertThat(tvSeekStepSeconds(10_001L)).isEqualTo(11L)
+        assertThat(tvSeekStepSeconds(0L)).isEqualTo(1L)
+    }
+
+    @Test
     fun `right from the live categories panel is always owned by the panel transition`() {
         assertThat(
             tvPlayerPanelDirectionalAction(

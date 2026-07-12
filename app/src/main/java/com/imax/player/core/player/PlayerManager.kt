@@ -426,33 +426,21 @@ class PlayerManager @Inject constructor(
 
     suspend fun seekTo(position: Long) {
         withContext(Dispatchers.Main.immediate) {
-            val snapshot = _playerState.value
-            val target = resolveSeekPosition(position, snapshot.duration, snapshot.isSeekable)
-            if (target == null) {
-                Timber.d("Ignoring seek request without a finite seek window")
-            } else {
-                currentEngine?.seekTo(target)
-            }
+            // The active engine owns the authoritative timeline/seekability state. Manager state
+            // collection can be one callback behind when a manifest publishes its duration.
+            currentEngine?.seekTo(position)
         }
     }
 
     suspend fun seekForward(ms: Long) {
         withContext(Dispatchers.Main.immediate) {
-            if (_playerState.value.isSeekable) {
-                currentEngine?.seekForward(ms.coerceAtLeast(0L))
-            } else {
-                Timber.d("Ignoring forward seek on a non-seekable stream")
-            }
+            currentEngine?.seekForward(ms.coerceAtLeast(0L))
         }
     }
 
     suspend fun seekBackward(ms: Long) {
         withContext(Dispatchers.Main.immediate) {
-            if (_playerState.value.isSeekable) {
-                currentEngine?.seekBackward(ms.coerceAtLeast(0L))
-            } else {
-                Timber.d("Ignoring backward seek on a non-seekable stream")
-            }
+            currentEngine?.seekBackward(ms.coerceAtLeast(0L))
         }
     }
 

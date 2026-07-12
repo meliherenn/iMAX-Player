@@ -59,6 +59,9 @@
     <string name="playback_speed">Playback Speed</string>
     <string name="aspect_ratio">Aspect Ratio</string>
     <string name="seek_interval">Seek Interval</string>
+    <string name="seek_backward_feedback">Back %1$d sec</string>
+    <string name="seek_forward_feedback">Forward %1$d sec</string>
+    <string name="tv_seek_controls_hint">Back %1$d sec • Left/Right • Forward %2$d sec</string>
     <string name="subtitle_language">Default Subtitle Language</string>
     <string name="audio_language">Default Audio Language</string>
     <string name="auto_play_next">Auto-play Next Episode</string>
