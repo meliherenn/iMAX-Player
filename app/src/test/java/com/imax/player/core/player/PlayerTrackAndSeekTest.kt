@@ -102,4 +102,22 @@ class PlayerTrackAndSeekTest {
         assertThat(resolveSelectableTrackId(selectableIds, -1)).isNull()
         assertThat(resolveSelectableTrackId(selectableIds, 1)).isNull()
     }
+
+    @Test
+    fun `libvlc rapid seek uses pending target until native time catches up`() {
+        assertThat(
+            vlcSeekBasePosition(
+                nativePosition = 10_000L,
+                pendingPosition = 30_000L,
+                pendingAgeMs = 250L
+            )
+        ).isEqualTo(30_000L)
+        assertThat(
+            vlcSeekBasePosition(
+                nativePosition = 31_000L,
+                pendingPosition = 30_000L,
+                pendingAgeMs = 3_500L
+            )
+        ).isEqualTo(31_000L)
+    }
 }

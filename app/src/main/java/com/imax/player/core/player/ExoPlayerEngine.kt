@@ -16,6 +16,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Timeline
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -552,6 +553,20 @@ class ExoPlayerEngine @Inject constructor(
             }
 
             override fun onAvailableCommandsChanged(availableCommands: Player.Commands) {
+                publishPlayerState()
+            }
+
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                // Duration and the seek command can arrive after preparation, including while
+                // paused when the progress poller is intentionally stopped.
+                publishPlayerState()
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
                 publishPlayerState()
             }
 
