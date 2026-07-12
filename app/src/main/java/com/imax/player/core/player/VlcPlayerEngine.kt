@@ -8,6 +8,7 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.Uri
+import android.os.SystemClock
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.core.content.ContextCompat
@@ -117,6 +118,8 @@ class VlcPlayerEngine @Inject constructor(
     private var firstFrameRendered = false
     private var pendingUrl: String? = null
     private var pendingStartPos: Long = 0L
+    private var pendingSeekPosition: Long? = null
+    private var pendingSeekElapsedMs: Long = 0L
 
     private var playbackState: PlaybackState = PlaybackState.IDLE
     private var hasVideoTrack = false
@@ -180,6 +183,8 @@ class VlcPlayerEngine @Inject constructor(
         pausedByAudioFocus = false
         pendingUrl = null
         pendingStartPos = 0L
+        pendingSeekPosition = null
+        pendingSeekElapsedMs = 0L
         cleanupSurface()
 
         try {
@@ -227,6 +232,8 @@ class VlcPlayerEngine @Inject constructor(
     override fun play(url: String, startPosition: Long, profile: PlaybackProfile) {
         initialize()
         currentProfile = profile
+        pendingSeekPosition = null
+        pendingSeekElapsedMs = 0L
         currentErrorMessage = null
         playbackState = PlaybackState.BUFFERING
         firstFrameRendered = false
@@ -280,6 +287,8 @@ class VlcPlayerEngine @Inject constructor(
         pausedByAudioFocus = false
         pendingUrl = null
         pendingStartPos = 0L
+        pendingSeekPosition = null
+        pendingSeekElapsedMs = 0L
         playbackState = PlaybackState.IDLE
         firstFrameRendered = false
         hasVideoTrack = false
@@ -306,6 +315,7 @@ class VlcPlayerEngine @Inject constructor(
             Timber.d("Ignoring LibVLC seek because the current stream is not seekable")
             return
         }
+        rememberPendingSeek(target)
         player.time = target
         publishState()
     }
@@ -313,11 +323,12 @@ class VlcPlayerEngine @Inject constructor(
     override fun seekForward(ms: Long) {
         val player = mediaPlayer ?: return
         val target = resolveRelativeSeekPosition(
-            currentPosition = player.time,
+            currentPosition = currentVlcSeekBase(player.time),
             deltaMs = ms.coerceAtLeast(0L),
             duration = player.length,
             isSeekable = isCurrentMediaSeekable(player)
         ) ?: return
+        rememberPendingSeek(target)
         player.time = target
         publishState()
     }
@@ -325,11 +336,12 @@ class VlcPlayerEngine @Inject constructor(
     override fun seekBackward(ms: Long) {
         val player = mediaPlayer ?: return
         val target = resolveRelativeSeekPosition(
-            currentPosition = player.time,
+            currentPosition = currentVlcSeekBase(player.time),
             deltaMs = -ms.coerceAtLeast(0L),
             duration = player.length,
             isSeekable = isCurrentMediaSeekable(player)
         ) ?: return
+        rememberPendingSeek(target)
         player.time = target
         publishState()
     }
@@ -690,7 +702,11 @@ class VlcPlayerEngine @Inject constructor(
             }
 
             MediaPlayer.Event.TimeChanged -> {
-                // Progress is published below.
+                val pending = pendingSeekPosition
+                if (pending != null && kotlin.math.abs(event.timeChanged - pending) <= 1_500L) {
+                    pendingSeekPosition = null
+                    pendingSeekElapsedMs = 0L
+                }
             }
 
             MediaPlayer.Event.SeekableChanged,
@@ -1105,7 +1121,35 @@ class VlcPlayerEngine @Inject constructor(
         return player != null && player.length > 0L && runCatching { player.isSeekable }
             .getOrDefault(false)
     }
+
+    private fun rememberPendingSeek(position: Long) {
+        pendingSeekPosition = position
+        pendingSeekElapsedMs = SystemClock.elapsedRealtime()
+    }
+
+    private fun currentVlcSeekBase(nativePosition: Long): Long {
+        val ageMs = SystemClock.elapsedRealtime() - pendingSeekElapsedMs
+        return vlcSeekBasePosition(
+            nativePosition = nativePosition,
+            pendingPosition = pendingSeekPosition,
+            pendingAgeMs = ageMs
+        ).also { resolved ->
+            if (resolved == nativePosition && pendingSeekPosition != null) {
+                pendingSeekPosition = null
+                pendingSeekElapsedMs = 0L
+            }
+        }
+    }
 }
+
+internal fun vlcSeekBasePosition(
+    nativePosition: Long,
+    pendingPosition: Long?,
+    pendingAgeMs: Long,
+    pendingTimeoutMs: Long = 3_000L
+): Long = pendingPosition
+    ?.takeIf { pendingAgeMs in 0L..pendingTimeoutMs }
+    ?: nativePosition
 
 internal fun resolveSelectableTrackId(
     selectableTrackIds: List<Int>,

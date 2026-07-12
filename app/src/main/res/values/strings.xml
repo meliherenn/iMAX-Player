@@ -59,6 +59,9 @@
     <string name="playback_speed">Oynatma Hızı</string>
     <string name="aspect_ratio">Görüntü Oranı</string>
     <string name="seek_interval">Atlama Süresi</string>
+    <string name="seek_backward_feedback">%1$d sn geri</string>
+    <string name="seek_forward_feedback">%1$d sn ileri</string>
+    <string name="tv_seek_controls_hint">%1$d sn geri • Sağ/Sol • %2$d sn ileri</string>
     <string name="subtitle_language">Varsayılan Altyazı Dili</string>
     <string name="audio_language">Varsayılan Ses Dili</string>
     <string name="auto_play_next">Sonraki Bölümü Otomatik Oynat</string>
