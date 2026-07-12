@@ -67,6 +67,7 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
+import kotlin.math.abs
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -93,6 +94,9 @@ fun PlayerScreen(
     val nextEpgProgram by viewModel.nextEpgProgram.collectAsStateWithLifecycle()
     val channelListEpgPrograms by viewModel.channelListEpgPrograms.collectAsStateWithLifecycle()
     var controlsVisible by rememberSaveable { mutableStateOf(true) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubPosition by remember { mutableStateOf(0L) }
+    var pendingSeekPosition by remember { mutableStateOf<Long?>(null) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showChannelSheet by remember { mutableStateOf(false) }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
@@ -154,6 +158,30 @@ fun PlayerScreen(
 
     LaunchedEffect(url, contentId, isLivePlayback, settings.startFullscreenLive) {
         controlsVisible = !(isLivePlayback && settings.startFullscreenLive)
+        isScrubbing = false
+        scrubPosition = 0L
+        pendingSeekPosition = null
+    }
+
+    LaunchedEffect(
+        playerState.currentPosition,
+        playerState.duration,
+        isScrubbing,
+        pendingSeekPosition
+    ) {
+        if (!isScrubbing) {
+            val pending = pendingSeekPosition
+            if (pending == null) {
+                scrubPosition = playerState.currentPosition
+            } else if (abs(playerState.currentPosition - pending) <= 1_500L) {
+                pendingSeekPosition = null
+                scrubPosition = playerState.currentPosition
+            } else {
+                // Hold the committed target until the engine confirms its discontinuity. This
+                // prevents the progress poller from briefly painting the pre-seek position.
+                scrubPosition = pending
+            }
+        }
     }
 
     // Register player screen as active so onUserLeaveHint() triggers PiP
@@ -274,8 +302,8 @@ fun PlayerScreen(
     }
 
     // Auto-hide controls
-    LaunchedEffect(controlsVisible, playerState.isPlaying) {
-        if (controlsVisible && playerState.isPlaying) {
+    LaunchedEffect(controlsVisible, playerState.isPlaying, isScrubbing) {
+        if (controlsVisible && playerState.isPlaying && !isScrubbing) {
             delay(settings.controllerAutoHideMs)
             controlsVisible = false
         }
@@ -833,19 +861,41 @@ fun PlayerScreen(
                     }
                     // Progress bar
 
-                    if (playerState.duration > 0) {
+                    if (!isLivePlayback && playerState.duration > 0L) {
+                        val displayedPosition = if (isScrubbing || pendingSeekPosition != null) {
+                            scrubPosition
+                        } else {
+                            playerState.currentPosition
+                        }.coerceIn(0L, playerState.duration)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(StringUtils.formatDuration(playerState.currentPosition),
+                            Text(StringUtils.formatDuration(displayedPosition),
                                 style = MaterialTheme.typography.labelSmall, color = Color.White)
                             Spacer(modifier = Modifier.width(8.dp))
                             Box(modifier = Modifier.weight(1f)) {
                                 Slider(
-                                    value = playerState.currentPosition.toFloat(),
-                                    onValueChange = { viewModel.seekTo(it.toLong()) },
-                                    valueRange = 0f..playerState.duration.toFloat(),
+                                    value = (displayedPosition.toDouble() / playerState.duration.toDouble())
+                                        .toFloat()
+                                        .coerceIn(0f, 1f),
+                                    onValueChange = { fraction ->
+                                        isScrubbing = true
+                                        pendingSeekPosition = null
+                                        scrubPosition = (fraction.coerceIn(0f, 1f) * playerState.duration)
+                                            .toLong()
+                                            .coerceIn(0L, playerState.duration)
+                                    },
+                                    onValueChangeFinished = {
+                                        if (isScrubbing) {
+                                            val target = scrubPosition.coerceIn(0L, playerState.duration)
+                                            isScrubbing = false
+                                            pendingSeekPosition = target
+                                            viewModel.seekTo(target)
+                                        }
+                                    },
+                                    enabled = playerState.isSeekable,
+                                    valueRange = 0f..1f,
                                     colors = SliderDefaults.colors(
                                         thumbColor = ImaxColors.Primary,
                                         activeTrackColor = ImaxColors.Primary,

@@ -37,6 +37,7 @@ class PlayerManagerTest {
         assertThat(state.isPlaying).isFalse()
         assertThat(state.currentPosition).isEqualTo(0L)
         assertThat(state.duration).isEqualTo(0L)
+        assertThat(state.isSeekable).isFalse()
         assertThat(state.playbackSpeed).isEqualTo(1f)
         assertThat(state.audioTracks).isEmpty()
         assertThat(state.subtitleTracks).isEmpty()

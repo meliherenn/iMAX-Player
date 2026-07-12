@@ -426,19 +426,33 @@ class PlayerManager @Inject constructor(
 
     suspend fun seekTo(position: Long) {
         withContext(Dispatchers.Main.immediate) {
-            currentEngine?.seekTo(position)
+            val snapshot = _playerState.value
+            val target = resolveSeekPosition(position, snapshot.duration, snapshot.isSeekable)
+            if (target == null) {
+                Timber.d("Ignoring seek request without a finite seek window")
+            } else {
+                currentEngine?.seekTo(target)
+            }
         }
     }
 
     suspend fun seekForward(ms: Long) {
         withContext(Dispatchers.Main.immediate) {
-            currentEngine?.seekForward(ms)
+            if (_playerState.value.isSeekable) {
+                currentEngine?.seekForward(ms.coerceAtLeast(0L))
+            } else {
+                Timber.d("Ignoring forward seek on a non-seekable stream")
+            }
         }
     }
 
     suspend fun seekBackward(ms: Long) {
         withContext(Dispatchers.Main.immediate) {
-            currentEngine?.seekBackward(ms)
+            if (_playerState.value.isSeekable) {
+                currentEngine?.seekBackward(ms.coerceAtLeast(0L))
+            } else {
+                Timber.d("Ignoring backward seek on a non-seekable stream")
+            }
         }
     }
 
@@ -451,13 +465,21 @@ class PlayerManager @Inject constructor(
 
     suspend fun selectAudioTrack(index: Int) {
         withContext(Dispatchers.Main.immediate) {
-            currentEngine?.selectAudioTrack(index)
+            if (_playerState.value.audioTracks.any { it.index == index }) {
+                currentEngine?.selectAudioTrack(index)
+            } else {
+                Timber.w("Ignoring unavailable audio track id=%d", index)
+            }
         }
     }
 
     suspend fun selectSubtitleTrack(index: Int) {
         withContext(Dispatchers.Main.immediate) {
-            currentEngine?.selectSubtitleTrack(index)
+            if (_playerState.value.subtitleTracks.any { it.index == index }) {
+                currentEngine?.selectSubtitleTrack(index)
+            } else {
+                Timber.w("Ignoring unavailable subtitle track id=%d", index)
+            }
         }
     }
 
