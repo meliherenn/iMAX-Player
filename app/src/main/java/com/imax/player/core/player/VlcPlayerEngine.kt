@@ -30,6 +30,7 @@ import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
 import org.videolan.libvlc.interfaces.IVLCVout
+import org.videolan.libvlc.interfaces.IMedia
 import timber.log.Timber
 import kotlin.math.roundToInt
 
@@ -296,20 +297,40 @@ class VlcPlayerEngine @Inject constructor(
     }
 
     override fun seekTo(position: Long) {
-        mediaPlayer?.time = position
+        val player = mediaPlayer ?: return
+        val target = resolveSeekPosition(
+            requestedPosition = position,
+            duration = player.length,
+            isSeekable = isCurrentMediaSeekable(player)
+        ) ?: run {
+            Timber.d("Ignoring LibVLC seek because the current stream is not seekable")
+            return
+        }
+        player.time = target
         publishState()
     }
 
     override fun seekForward(ms: Long) {
         val player = mediaPlayer ?: return
-        val duration = player.length.takeIf { it > 0L } ?: Long.MAX_VALUE
-        player.time = (player.time + ms).coerceAtMost(duration)
+        val target = resolveRelativeSeekPosition(
+            currentPosition = player.time,
+            deltaMs = ms.coerceAtLeast(0L),
+            duration = player.length,
+            isSeekable = isCurrentMediaSeekable(player)
+        ) ?: return
+        player.time = target
         publishState()
     }
 
     override fun seekBackward(ms: Long) {
         val player = mediaPlayer ?: return
-        player.time = (player.time - ms).coerceAtLeast(0L)
+        val target = resolveRelativeSeekPosition(
+            currentPosition = player.time,
+            deltaMs = -ms.coerceAtLeast(0L),
+            duration = player.length,
+            isSeekable = isCurrentMediaSeekable(player)
+        ) ?: return
+        player.time = target
         publishState()
     }
 
@@ -322,10 +343,14 @@ class VlcPlayerEngine @Inject constructor(
     override fun selectAudioTrack(index: Int) {
         val player = mediaPlayer ?: return
         val tracks = player.audioTracks ?: return
-        if (index !in tracks.indices) {
+        val trackId = resolveSelectableTrackId(
+            selectableTrackIds = tracks.filter { it.id >= 0 }.map { it.id },
+            requestedTrackId = index
+        ) ?: run {
+            Timber.w("Ignoring unknown LibVLC audio track id=%d", index)
             return
         }
-        player.audioTrack = tracks[index].id
+        player.audioTrack = trackId
         updateTrackInfo()
         publishState()
     }
@@ -333,11 +358,15 @@ class VlcPlayerEngine @Inject constructor(
     override fun selectSubtitleTrack(index: Int) {
         val player = mediaPlayer ?: return
         val tracks = player.spuTracks ?: return
-        if (index !in tracks.indices) {
+        val trackId = resolveSelectableTrackId(
+            selectableTrackIds = tracks.filter { it.id >= 0 }.map { it.id },
+            requestedTrackId = index
+        ) ?: run {
+            Timber.w("Ignoring unknown LibVLC subtitle track id=%d", index)
             return
         }
         subtitlesDisabled = false
-        player.spuTrack = tracks[index].id
+        player.spuTrack = trackId
         updateTrackInfo()
         publishState()
     }
@@ -625,6 +654,13 @@ class VlcPlayerEngine @Inject constructor(
                 startProgressTracking()
             }
 
+            MediaPlayer.Event.MediaChanged -> {
+                currentAudioTracks = emptyList()
+                currentSubtitleTracks = emptyList()
+                selectedAudioTrack = -1
+                selectedSubtitleTrack = -1
+            }
+
             MediaPlayer.Event.Paused -> {
                 playbackState = PlaybackState.PAUSED
                 stopProgressTracking()
@@ -655,6 +691,19 @@ class VlcPlayerEngine @Inject constructor(
 
             MediaPlayer.Event.TimeChanged -> {
                 // Progress is published below.
+            }
+
+            MediaPlayer.Event.SeekableChanged,
+            MediaPlayer.Event.LengthChanged -> {
+                // The manifest/input may expose its finite seek window after playback starts.
+            }
+
+            MediaPlayer.Event.ESAdded,
+            MediaPlayer.Event.ESDeleted,
+            MediaPlayer.Event.ESSelected -> {
+                // HLS/DASH and some containers publish elementary streams asynchronously. The
+                // Playing event is too early to be the only source of truth for track panels.
+                updateTrackInfo()
             }
 
             MediaPlayer.Event.Vout -> {
@@ -775,30 +824,68 @@ class VlcPlayerEngine @Inject constructor(
 
     private fun updateTrackInfo() {
         val player = mediaPlayer ?: return
-        val audioTracks = player.audioTracks?.mapIndexed { index, track ->
-            TrackInfo(
-                index = index,
-                name = track.name ?: "Audio ${index + 1}",
-                isSelected = track.id == player.audioTrack
-            )
-        }.orEmpty()
-        val subtitleTracks = player.spuTracks?.mapIndexed { index, track ->
-            TrackInfo(
-                index = index,
-                name = track.name ?: "Subtitle ${index + 1}",
-                isSelected = track.id == player.spuTrack
-            )
-        }.orEmpty()
+        val mediaTracksById = buildMap<Int, IMedia.Track> {
+            val media = player.media ?: return@buildMap
+            for (trackIndex in 0 until media.trackCount) {
+                media.getTrack(trackIndex)?.let { put(it.id, it) }
+            }
+        }
+        val audioTracks = player.audioTracks
+            ?.filter { it.id >= 0 }
+            ?.mapIndexed { index, track ->
+                val metadata = mediaTracksById[track.id]
+                val audioMetadata = metadata as? IMedia.AudioTrack
+                val descriptor = listOfNotNull(track.name, metadata?.description)
+                    .joinToString(" ")
+                TrackInfo(
+                    index = track.id,
+                    name = buildTrackTitle(
+                        kind = TrackKind.AUDIO,
+                        ordinal = index + 1,
+                        label = track.name ?: metadata?.description,
+                        language = metadata?.language,
+                        isHearingImpaired = descriptor.hasHearingImpairedMarker()
+                    ),
+                    language = metadata?.language.orEmpty(),
+                    isSelected = track.id == player.audioTrack,
+                    codec = metadata?.codec.orEmpty(),
+                    channelCount = audioMetadata?.channels?.coerceAtLeast(0) ?: 0,
+                    isHearingImpaired = descriptor.hasHearingImpairedMarker()
+                )
+            }.orEmpty()
+        val subtitleTracks = player.spuTracks
+            ?.filter { it.id >= 0 }
+            ?.mapIndexed { index, track ->
+                val metadata = mediaTracksById[track.id]
+                val descriptor = listOfNotNull(track.name, metadata?.description)
+                    .joinToString(" ")
+                TrackInfo(
+                    index = track.id,
+                    name = buildTrackTitle(
+                        kind = TrackKind.SUBTITLE,
+                        ordinal = index + 1,
+                        label = track.name ?: metadata?.description,
+                        language = metadata?.language,
+                        isForced = descriptor.contains("forced", ignoreCase = true),
+                        isHearingImpaired = descriptor.hasHearingImpairedMarker()
+                    ),
+                    language = metadata?.language.orEmpty(),
+                    isSelected = track.id == player.spuTrack,
+                    codec = metadata?.codec.orEmpty(),
+                    isForced = descriptor.contains("forced", ignoreCase = true),
+                    isHearingImpaired = descriptor.hasHearingImpairedMarker()
+                )
+            }.orEmpty()
 
-        currentAudioTracks = audioTracks
-        currentSubtitleTracks = subtitleTracks
-        selectedAudioTrack = audioTracks.indexOfFirst { it.isSelected }
+        currentAudioTracks = disambiguateTrackNames(audioTracks)
+        currentSubtitleTracks = disambiguateTrackNames(subtitleTracks)
+        selectedAudioTrack = currentAudioTracks.firstOrNull { it.isSelected }?.index ?: -1
         selectedSubtitleTrack = if (subtitlesDisabled || player.spuTrack == -1) {
             -1
         } else {
-            subtitleTracks.indexOfFirst { it.isSelected }
+            currentSubtitleTracks.firstOrNull { it.isSelected }?.index ?: -1
         }
-        hasAudioTrack = audioTracks.isNotEmpty()
+        hasAudioTrack = currentAudioTracks.isNotEmpty()
     }
 
     private fun ensureDefaultAudioTrackSelected() {
@@ -807,8 +894,9 @@ class VlcPlayerEngine @Inject constructor(
         if (tracks.isEmpty()) {
             return
         }
-        if (tracks.none { it.id == player.audioTrack }) {
-            player.audioTrack = tracks.first().id
+        val selectableTracks = tracks.filter { it.id >= 0 }
+        if (selectableTracks.isNotEmpty() && selectableTracks.none { it.id == player.audioTrack }) {
+            player.audioTrack = selectableTracks.first().id
         }
     }
 
@@ -827,12 +915,11 @@ class VlcPlayerEngine @Inject constructor(
 
     private fun selectAudioTrackByLanguage(langCode: String): Boolean {
         val player = mediaPlayer ?: return false
-        val tracks = player.audioTracks ?: return false
-        for ((index, track) in tracks.withIndex()) {
-            if (matchesLanguage(track.name.orEmpty(), langCode)) {
-                player.audioTrack = track.id
+        updateTrackInfo()
+        for (track in currentAudioTracks) {
+            if (matchesLanguage("${track.language} ${track.name}", langCode)) {
+                player.audioTrack = track.index
                 updateTrackInfo()
-                selectedAudioTrack = index
                 return true
             }
         }
@@ -841,12 +928,11 @@ class VlcPlayerEngine @Inject constructor(
 
     private fun selectSubtitleTrackByLanguage(langCode: String): Boolean {
         val player = mediaPlayer ?: return false
-        val tracks = player.spuTracks ?: return false
-        for ((index, track) in tracks.withIndex()) {
-            if (matchesLanguage(track.name.orEmpty(), langCode)) {
-                player.spuTrack = track.id
+        updateTrackInfo()
+        for (track in currentSubtitleTracks) {
+            if (matchesLanguage("${track.language} ${track.name}", langCode)) {
+                player.spuTrack = track.index
                 updateTrackInfo()
-                selectedSubtitleTrack = index
                 return true
             }
         }
@@ -989,6 +1075,7 @@ class VlcPlayerEngine @Inject constructor(
             currentPosition = currentPosition,
             duration = duration,
             bufferedPosition = estimatedBufferedPosition,
+            isSeekable = isCurrentMediaSeekable(player),
             playbackSpeed = currentPlaybackSpeed,
             audioTracks = currentAudioTracks,
             subtitleTracks = currentSubtitleTracks,
@@ -1013,4 +1100,22 @@ class VlcPlayerEngine @Inject constructor(
             audioSessionId = if (hasAudioTrack && playbackState == PlaybackState.PLAYING) 1 else 0
         )
     }
+
+    private fun isCurrentMediaSeekable(player: MediaPlayer?): Boolean {
+        return player != null && player.length > 0L && runCatching { player.isSeekable }
+            .getOrDefault(false)
+    }
+}
+
+internal fun resolveSelectableTrackId(
+    selectableTrackIds: List<Int>,
+    requestedTrackId: Int
+): Int? = requestedTrackId.takeIf { it >= 0 && it in selectableTrackIds }
+
+private fun String.hasHearingImpairedMarker(): Boolean {
+    val normalized = lowercase()
+    return normalized.contains("hearing impaired") ||
+        normalized.contains("sdh") ||
+        normalized.contains("hoh") ||
+        Regex("(^|[^a-z])cc([^a-z]|$)").containsMatchIn(normalized)
 }

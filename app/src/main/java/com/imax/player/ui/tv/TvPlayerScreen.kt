@@ -117,6 +117,7 @@ import com.imax.player.core.player.AspectRatioMode
 import com.imax.player.core.player.PlaybackState
 import com.imax.player.core.player.PlaybackDiagnostics
 import com.imax.player.core.player.PlayerState
+import com.imax.player.core.player.resolveSeekPosition
 
 import com.imax.player.ui.components.rememberTvFocusVisualState
 import com.imax.player.ui.player.PlayerShellMode
@@ -203,6 +204,15 @@ internal fun tvStablePlayerPanelKeys(rawKeys: List<String>): List<String> {
         occurrences[baseKey] = occurrence + 1
         "$baseKey#$occurrence"
     }
+}
+
+internal fun tvInitialPlayerPanelFocusIndex(
+    selected: List<Boolean>,
+    enabled: List<Boolean>
+): Int? {
+    if (selected.size != enabled.size) return null
+    return selected.indices.firstOrNull { selected[it] && enabled[it] }
+        ?: enabled.indices.firstOrNull { enabled[it] }
 }
 
 private data class TvPanelOption(
@@ -1175,6 +1185,10 @@ fun TvPlayerScreen(
                     registerInteraction()
                     viewModel.togglePlayPause()
                 },
+                onSeekTo = { position ->
+                    registerInteraction()
+                    viewModel.seekTo(position)
+                },
                 onNext = {
                     registerInteraction()
                     if (isLivePlayback) {
@@ -1251,17 +1265,14 @@ fun TvPlayerScreen(
                     if (playerState.selectedAudioTrack != it) {
                         viewModel.selectAudio(it)
                     }
-                    closePanel()
                 },
                 onSelectSubtitle = {
                     if (playerState.selectedSubtitleTrack != it) {
                         viewModel.selectSubtitle(it)
                     }
-                    closePanel()
                 },
                 onDisableSubtitles = {
                     viewModel.disableSubtitles()
-                    closePanel()
                 },
                 onSelectAspectRatio = {
                     if (playerState.aspectRatioMode != it) {
@@ -1385,6 +1396,7 @@ private fun TvPlaybackOverlay(
     onBack: () -> Unit,
     onPrevious: () -> Unit,
     onPlayPause: () -> Unit,
+    onSeekTo: (Long) -> Unit,
     onNext: () -> Unit,
     onOpenChannels: () -> Unit,
     onOpenEpg: () -> Unit,
@@ -1395,7 +1407,7 @@ private fun TvPlaybackOverlay(
     onPreviousEpisode: () -> Unit,
     onNextEpisode: () -> Unit
 ) {
-    val shouldShowProgress = !isLivePlayback && playerState.duration > 0L
+    val shouldShowProgress = !isLivePlayback && playerState.duration > 0L && playerState.isSeekable
     val utilityActions = remember(
         isLivePlayback,
         isSeriesPlayback,
@@ -1523,8 +1535,7 @@ private fun TvPlaybackOverlay(
                     TvSeekBar(
                         currentPosition = playerState.currentPosition,
                         duration = playerState.duration,
-                        onSeekBackward = onPrevious,   // reuse seek callbacks
-                        onSeekForward = onNext,
+                        onSeekTo = onSeekTo,
                         onFocused = { onActionFocused(TvOverlayAction.PLAY_PAUSE) }
                     )
                 }
@@ -2044,9 +2055,10 @@ private fun TvOptionPanel(
     }
     val closeRequester = remember { FocusRequester() }
     val listState = rememberLazyListState()
-    val initialFocusIndex = items.indexOfFirst { it.selected && it.enabled }
-        .takeIf { it >= 0 }
-        ?: items.indexOfFirst { it.enabled }.takeIf { it >= 0 }
+    val initialFocusIndex = tvInitialPlayerPanelFocusIndex(
+        selected = items.map(TvPanelOption::selected),
+        enabled = items.map(TvPanelOption::enabled)
+    )
     val firstEnabledIndex = items.indexOfFirst { it.enabled }.takeIf { it >= 0 }
     val lastEnabledIndex = items.indexOfLast { it.enabled }.takeIf { it >= 0 }
 
@@ -2660,12 +2672,19 @@ private fun tvPlaybackSubtitle(
 private fun TvSeekBar(
     currentPosition: Long,
     duration: Long,
-    onSeekBackward: () -> Unit,
-    onSeekForward: () -> Unit,
+    onSeekTo: (Long) -> Unit,
     onFocused: () -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    var scrubPosition by remember(currentPosition) { mutableStateOf(currentPosition) }
+    var scrubPosition by remember { mutableStateOf(currentPosition.coerceIn(0L, duration)) }
+
+    LaunchedEffect(currentPosition, duration, isFocused) {
+        if (!isFocused) {
+            scrubPosition = currentPosition.coerceIn(0L, duration)
+        } else {
+            scrubPosition = scrubPosition.coerceIn(0L, duration)
+        }
+    }
 
     val progress = if (duration > 0L) {
         (scrubPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
@@ -2684,16 +2703,28 @@ private fun TvSeekBar(
             }
             .onPreviewKeyEvent { event ->
                 if (!isFocused) return@onPreviewKeyEvent false
-                if (event.type != androidx.compose.ui.input.key.KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 when (event.key) {
                     Key.DirectionLeft -> {
-                        scrubPosition = maxOf(0L, scrubPosition - 10_000L)
-                        onSeekBackward()
+                        scrubPosition = resolveSeekPosition(
+                            requestedPosition = scrubPosition - 10_000L,
+                            duration = duration,
+                            isSeekable = true
+                        ) ?: scrubPosition
+                        onSeekTo(scrubPosition)
                         true
                     }
                     Key.DirectionRight -> {
-                        scrubPosition = minOf(duration, scrubPosition + 10_000L)
-                        onSeekForward()
+                        scrubPosition = resolveSeekPosition(
+                            requestedPosition = scrubPosition + 10_000L,
+                            duration = duration,
+                            isSeekable = true
+                        ) ?: scrubPosition
+                        onSeekTo(scrubPosition)
+                        true
+                    }
+                    Key.DirectionCenter, Key.Enter -> {
+                        onSeekTo(scrubPosition)
                         true
                     }
                     else -> false

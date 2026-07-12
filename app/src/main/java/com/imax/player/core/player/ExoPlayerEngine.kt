@@ -214,23 +214,45 @@ class ExoPlayerEngine @Inject constructor(
 
     override fun seekTo(position: Long) {
         runOnMain {
-            player?.seekTo(position)
+            val exoPlayer = player ?: return@runOnMain
+            val target = resolveSeekPosition(
+                requestedPosition = position,
+                duration = exoPlayer.duration,
+                isSeekable = isCurrentMediaItemSeekable(exoPlayer)
+            ) ?: run {
+                Timber.d("Ignoring Media3 seek because the current stream is not seekable")
+                return@runOnMain
+            }
+            exoPlayer.seekTo(target)
+            _state.value = _state.value.copy(currentPosition = target)
         }
     }
 
     override fun seekForward(ms: Long) {
         runOnMain {
-            player?.let { exoPlayer ->
-                val duration = exoPlayer.duration.takeIf { it > 0L } ?: Long.MAX_VALUE
-                exoPlayer.seekTo((exoPlayer.currentPosition + ms).coerceAtMost(duration))
-            }
+            val exoPlayer = player ?: return@runOnMain
+            val target = resolveRelativeSeekPosition(
+                currentPosition = exoPlayer.currentPosition,
+                deltaMs = ms.coerceAtLeast(0L),
+                duration = exoPlayer.duration,
+                isSeekable = isCurrentMediaItemSeekable(exoPlayer)
+            ) ?: return@runOnMain
+            exoPlayer.seekTo(target)
+            _state.value = _state.value.copy(currentPosition = target)
         }
     }
 
     override fun seekBackward(ms: Long) {
         runOnMain {
             val exoPlayer = player ?: return@runOnMain
-            exoPlayer.seekTo((exoPlayer.currentPosition - ms).coerceAtLeast(0L))
+            val target = resolveRelativeSeekPosition(
+                currentPosition = exoPlayer.currentPosition,
+                deltaMs = -ms.coerceAtLeast(0L),
+                duration = exoPlayer.duration,
+                isSeekable = isCurrentMediaItemSeekable(exoPlayer)
+            ) ?: return@runOnMain
+            exoPlayer.seekTo(target)
+            _state.value = _state.value.copy(currentPosition = target)
         }
     }
 
@@ -526,6 +548,10 @@ class ExoPlayerEngine @Inject constructor(
                 } else {
                     stopProgressTracking()
                 }
+                publishPlayerState()
+            }
+
+            override fun onAvailableCommandsChanged(availableCommands: Player.Commands) {
                 publishPlayerState()
             }
 
@@ -947,6 +973,7 @@ class ExoPlayerEngine @Inject constructor(
             currentPosition = exoPlayer.currentPosition.coerceAtLeast(0L),
             duration = exoPlayer.duration.takeIf { it > 0L } ?: 0L,
             bufferedPosition = exoPlayer.bufferedPosition.coerceAtLeast(0L),
+            isSeekable = isCurrentMediaItemSeekable(exoPlayer),
             playbackSpeed = exoPlayer.playbackParameters.speed,
             hasVideoTrack = hasVideoTrack,
             hasAudioTrack = hasAudioTrack,
@@ -976,17 +1003,44 @@ class ExoPlayerEngine @Inject constructor(
         var subtitleIndex = 0
         var selectedAudioTrack = -1
         var selectedSubtitleTrack = -1
+        var unsupportedAudioCount = 0
+        var unsupportedSubtitleCount = 0
 
         for (group in tracks.groups) {
             when (group.type) {
                 C.TRACK_TYPE_AUDIO -> {
                     for (trackIndex in 0 until group.length) {
+                        if (!group.isTrackSupported(trackIndex)) {
+                            unsupportedAudioCount++
+                            continue
+                        }
                         val format = group.getTrackFormat(trackIndex)
+                        val displayLabel = format.preferredDisplayLabel()
+                        val role = media3TrackRole(format.roleFlags)
+                        val isDefault = format.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0
+                        val isHearingImpaired = format.roleFlags and (
+                            C.ROLE_FLAG_CAPTION or
+                                C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND or
+                                C.ROLE_FLAG_TRANSCRIBES_DIALOG
+                            ) != 0
                         audioTracks += TrackInfo(
                             index = audioIndex,
-                            name = format.label ?: "Audio ${audioIndex + 1}",
+                            name = buildTrackTitle(
+                                kind = TrackKind.AUDIO,
+                                ordinal = audioIndex + 1,
+                                label = displayLabel,
+                                language = format.language,
+                                isDefault = isDefault,
+                                isHearingImpaired = isHearingImpaired,
+                                role = role
+                            ),
                             language = format.language ?: "",
-                            isSelected = group.isTrackSelected(trackIndex)
+                            isSelected = group.isTrackSelected(trackIndex),
+                            codec = format.codecs ?: format.sampleMimeType.orEmpty(),
+                            channelCount = format.channelCount.coerceAtLeast(0),
+                            role = role,
+                            isDefault = isDefault,
+                            isHearingImpaired = isHearingImpaired
                         )
                         if (group.isTrackSelected(trackIndex)) {
                             selectedAudioTrack = audioIndex
@@ -997,12 +1051,39 @@ class ExoPlayerEngine @Inject constructor(
 
                 C.TRACK_TYPE_TEXT -> {
                     for (trackIndex in 0 until group.length) {
+                        if (!group.isTrackSupported(trackIndex)) {
+                            unsupportedSubtitleCount++
+                            continue
+                        }
                         val format = group.getTrackFormat(trackIndex)
+                        val displayLabel = format.preferredDisplayLabel()
+                        val role = media3TrackRole(format.roleFlags)
+                        val isDefault = format.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0
+                        val isForced = format.selectionFlags and C.SELECTION_FLAG_FORCED != 0
+                        val isHearingImpaired = format.roleFlags and (
+                            C.ROLE_FLAG_CAPTION or
+                                C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND or
+                                C.ROLE_FLAG_TRANSCRIBES_DIALOG
+                            ) != 0
                         subtitleTracks += TrackInfo(
                             index = subtitleIndex,
-                            name = format.label ?: format.language ?: "Subtitle ${subtitleIndex + 1}",
+                            name = buildTrackTitle(
+                                kind = TrackKind.SUBTITLE,
+                                ordinal = subtitleIndex + 1,
+                                label = displayLabel,
+                                language = format.language,
+                                isDefault = isDefault,
+                                isForced = isForced,
+                                isHearingImpaired = isHearingImpaired,
+                                role = role
+                            ),
                             language = format.language ?: "",
-                            isSelected = group.isTrackSelected(trackIndex)
+                            isSelected = group.isTrackSelected(trackIndex),
+                            codec = format.codecs ?: format.sampleMimeType.orEmpty(),
+                            role = role,
+                            isDefault = isDefault,
+                            isForced = isForced,
+                            isHearingImpaired = isHearingImpaired
                         )
                         if (group.isTrackSelected(trackIndex)) {
                             selectedSubtitleTrack = subtitleIndex
@@ -1014,11 +1095,18 @@ class ExoPlayerEngine @Inject constructor(
         }
 
         _state.value = _state.value.copy(
-            audioTracks = audioTracks,
-            subtitleTracks = subtitleTracks,
+            audioTracks = disambiguateTrackNames(audioTracks),
+            subtitleTracks = disambiguateTrackNames(subtitleTracks),
             selectedAudioTrack = selectedAudioTrack,
             selectedSubtitleTrack = selectedSubtitleTrack
         )
+        if (unsupportedAudioCount > 0 || unsupportedSubtitleCount > 0) {
+            Timber.w(
+                "Media3 omitted unsupported tracks: audio=%d subtitle=%d",
+                unsupportedAudioCount,
+                unsupportedSubtitleCount
+            )
+        }
     }
 
     private fun ensureDefaultAudioTrackSelected(tracks: Tracks) {
@@ -1031,14 +1119,19 @@ class ExoPlayerEngine @Inject constructor(
         }
 
         val firstAudioGroup = tracks.groups.firstOrNull { group ->
-            group.type == C.TRACK_TYPE_AUDIO && group.length > 0
+            group.type == C.TRACK_TYPE_AUDIO &&
+                (0 until group.length).any(group::isTrackSupported)
         } ?: return
+        val firstSupportedTrack = (0 until firstAudioGroup.length)
+            .first(firstAudioGroup::isTrackSupported)
 
         selector.setParameters(
             selector.buildUponParameters()
                 .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
                 .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
-                .setOverrideForType(TrackSelectionOverride(firstAudioGroup.mediaTrackGroup, 0))
+                .setOverrideForType(
+                    TrackSelectionOverride(firstAudioGroup.mediaTrackGroup, firstSupportedTrack)
+                )
         )
         player?.volume = 1f
     }
@@ -1158,6 +1251,9 @@ class ExoPlayerEngine @Inject constructor(
                 continue
             }
             for (trackIndex in 0 until group.length) {
+                if (!group.isTrackSupported(trackIndex)) {
+                    continue
+                }
                 if (runningIndex == targetIndex) {
                     return IndexedTrackSelection(group = group, trackIndexInGroup = trackIndex)
                 }
@@ -1167,6 +1263,24 @@ class ExoPlayerEngine @Inject constructor(
 
         return null
     }
+
+    private fun isCurrentMediaItemSeekable(exoPlayer: ExoPlayer): Boolean {
+        return exoPlayer.duration > 0L &&
+            exoPlayer.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+    }
+
+    private fun androidx.media3.common.Format.preferredDisplayLabel(): String? {
+        val deviceLanguage = Locale.getDefault().language
+        return label
+            ?: labels.firstOrNull { it.language == deviceLanguage }?.value
+            ?: labels.firstOrNull()?.value
+    }
+
+    private fun media3TrackRole(roleFlags: Int): String = buildList {
+        if (roleFlags and C.ROLE_FLAG_DUB != 0) add("Dub")
+        if (roleFlags and C.ROLE_FLAG_COMMENTARY != 0) add("Commentary")
+        if (roleFlags and C.ROLE_FLAG_DESCRIBES_VIDEO != 0) add("Audio description")
+    }.joinToString()
 
     private fun normalizeLanguageCode(code: String): String {
         return when (code.lowercase(Locale.getDefault()).trim()) {

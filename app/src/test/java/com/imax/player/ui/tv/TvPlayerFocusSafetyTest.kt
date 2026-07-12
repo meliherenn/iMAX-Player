@@ -41,4 +41,39 @@ class TvPlayerFocusSafetyTest {
             .containsExactly("audio:1#0", "audio:1#1", "option:2#0", "option:3#0")
             .inOrder()
     }
+
+    @Test
+    fun `track panel initially focuses selected enabled option`() {
+        assertThat(
+            tvInitialPlayerPanelFocusIndex(
+                selected = listOf(false, true, false),
+                enabled = listOf(true, true, true)
+            )
+        ).isEqualTo(1)
+    }
+
+    @Test
+    fun `track panel focuses first enabled option when selection is absent`() {
+        assertThat(
+            tvInitialPlayerPanelFocusIndex(
+                selected = listOf(false, false, false),
+                enabled = listOf(false, true, true)
+            )
+        ).isEqualTo(1)
+    }
+
+    @Test
+    fun `track panel can recover focus after async list replaces empty state`() {
+        val beforeTracks = tvInitialPlayerPanelFocusIndex(
+            selected = listOf(false),
+            enabled = listOf(false)
+        )
+        val afterTracks = tvInitialPlayerPanelFocusIndex(
+            selected = listOf(false, true),
+            enabled = listOf(true, true)
+        )
+
+        assertThat(beforeTracks).isNull()
+        assertThat(afterTracks).isEqualTo(1)
+    }
 }
