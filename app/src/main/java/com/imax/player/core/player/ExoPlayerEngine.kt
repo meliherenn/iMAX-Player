@@ -57,7 +57,7 @@ class ExoPlayerEngine @Inject constructor(
 
     companion object {
         private const val PLAYBACK_CONFIRMATION_PROGRESS_MS = 750L
-        private const val PLAYBACK_PROGRESS_POLL_INTERVAL_MS = 250L
+        private const val PLAYBACK_PROGRESS_POLL_INTERVAL_MS = 500L
     }
 
     private data class PendingPlaybackRequest(
@@ -100,6 +100,7 @@ class ExoPlayerEngine @Inject constructor(
     private var firstFrameRendered = false
     private var playbackConfirmationBaselinePositionMs = C.TIME_UNSET
     private var playbackProgressConfirmed = false
+    private val networkThroughputSampler = NetworkThroughputSampler()
 
     private val _state = MutableStateFlow(PlayerState())
     override val state: StateFlow<PlayerState> = _state.asStateFlow()
@@ -575,12 +576,14 @@ class ExoPlayerEngine @Inject constructor(
                 Timber.e("ExoPlayer error: %s", error.errorCodeName)
                 pendingPlaybackRequest = null
                 stopProgressTracking()
+                networkThroughputSampler.reset()
                 _state.value = _state.value.copy(
                     playbackState = PlaybackState.ERROR,
                     isPlaying = false,
                     errorMessage = buildPlaybackErrorMessage(error),
                     hasRenderedFirstFrame = false,
-                    isPlaybackConfirmed = false
+                    isPlaybackConfirmed = false,
+                    networkSpeedKbps = 0L
                 )
             }
 
@@ -668,6 +671,7 @@ class ExoPlayerEngine @Inject constructor(
         if (retainUiState) {
             resetPlaybackAttemptState()
         } else {
+            networkThroughputSampler.reset()
             surfaceReady = false
             hasVideoTrack = false
             hasAudioTrack = false
@@ -945,12 +949,14 @@ class ExoPlayerEngine @Inject constructor(
     private fun publishPlayerState() {
         val exoPlayer = player
         if (exoPlayer == null) {
+            networkThroughputSampler.reset()
             _state.value = _state.value.copy(
                 isSurfaceReady = surfaceReady,
                 hasVideoTrack = hasVideoTrack,
                 hasAudioTrack = hasAudioTrack,
                 hasRenderedFirstFrame = firstFrameRendered,
                 isPlaybackConfirmed = false,
+                networkSpeedKbps = 0L,
                 audioSessionId = 0
             )
             return
@@ -981,6 +987,14 @@ class ExoPlayerEngine @Inject constructor(
             hasAudioTrack -> exoPlayer.audioSessionId > 0 && playbackProgressConfirmed
             else -> false
         }
+        val networkSpeedKbps = if (
+            playbackState == PlaybackState.PLAYING || playbackState == PlaybackState.BUFFERING
+        ) {
+            networkThroughputSampler.sample()
+        } else {
+            networkThroughputSampler.reset()
+            0L
+        }
 
         _state.value = _state.value.copy(
             playbackState = playbackState,
@@ -995,6 +1009,7 @@ class ExoPlayerEngine @Inject constructor(
             isSurfaceReady = surfaceReady,
             hasRenderedFirstFrame = firstFrameRendered,
             isPlaybackConfirmed = confirmed,
+            networkSpeedKbps = networkSpeedKbps,
             audioSessionId = exoPlayer.audioSessionId
         )
     }
@@ -1187,7 +1202,7 @@ class ExoPlayerEngine @Inject constructor(
                 if (group.isTrackSelected(trackIndex)) {
                     currentCodec = format.codecs ?: format.sampleMimeType ?: ""
                     currentBitrate = if (bitrate > 0) "${bitrate / 1000} kbps" else ""
-                    currentFps = if (format.frameRate > 0) "${format.frameRate.toInt()} fps" else ""
+                    currentFps = formatFrameRate(format.frameRate.toDouble())
                 }
 
                 qualities += QualityOption(
@@ -1317,6 +1332,7 @@ class ExoPlayerEngine @Inject constructor(
     }
 
     private fun resetPlaybackAttemptState() {
+        networkThroughputSampler.reset()
         hasVideoTrack = false
         hasAudioTrack = false
         firstFrameRendered = false
@@ -1337,11 +1353,6 @@ class ExoPlayerEngine @Inject constructor(
             while (isActive) {
                 val exoPlayer = player
                 if (exoPlayer != null && exoPlayer.isPlaying) {
-                    _state.value = _state.value.copy(
-                        currentPosition = exoPlayer.currentPosition.coerceAtLeast(0L),
-                        duration = exoPlayer.duration.takeIf { it > 0L } ?: 0L,
-                        bufferedPosition = exoPlayer.bufferedPosition.coerceAtLeast(0L)
-                    )
                     publishPlayerState()
                 }
                 delay(PLAYBACK_PROGRESS_POLL_INTERVAL_MS)

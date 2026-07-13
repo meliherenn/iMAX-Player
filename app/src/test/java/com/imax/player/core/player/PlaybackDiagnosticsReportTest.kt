@@ -26,12 +26,14 @@ class PlaybackDiagnosticsReportTest {
                 playbackState = PlaybackState.PLAYING,
                 currentPosition = 1_000L,
                 bufferedPosition = 5_000L,
+                networkSpeedKbps = 8_000L,
                 isPlaybackConfirmed = true
             )
         )
 
         assertThat(report).contains("engine=VLC")
         assertThat(report).contains("bufferAheadMs=4000")
+        assertThat(report).contains("networkKbps=8000")
         assertThat(report).contains("requestHeaders=Referer,User-Agent")
         assertThat(report).doesNotContain("password")
         assertThat(report).doesNotContain("https://")

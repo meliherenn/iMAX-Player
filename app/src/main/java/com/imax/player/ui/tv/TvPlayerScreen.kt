@@ -126,7 +126,9 @@ import com.imax.player.core.player.PlaybackState
 import com.imax.player.core.player.PlaybackDiagnostics
 import com.imax.player.core.player.PlayerState
 import com.imax.player.core.player.VideoQualityMode
+import com.imax.player.core.player.formatNetworkSpeed
 import com.imax.player.core.player.resolveRelativeSeekPosition
+import com.imax.player.core.player.videoResolutionBadge
 
 import com.imax.player.ui.components.rememberTvFocusVisualState
 import com.imax.player.ui.player.PlayerShellMode
@@ -566,16 +568,20 @@ fun TvPlayerScreen(
     val isSeriesPlayback = playbackKind == TvPlaybackKind.SERIES
     val isChannelSwitching = liveChannelSwitch.isSwitching
     val liveChannelAnchorId = liveChannelSwitch.targetChannelId ?: session.currentChannel?.id ?: contentId
-    val previousLiveChannel = com.imax.player.ui.player.adjacentLiveChannel(
-        session.availableChannels,
-        liveChannelAnchorId,
-        -1
-    )
-    val nextLiveChannel = com.imax.player.ui.player.adjacentLiveChannel(
-        session.availableChannels,
-        liveChannelAnchorId,
-        1
-    )
+    val previousLiveChannel = remember(session.availableChannels, liveChannelAnchorId) {
+        com.imax.player.ui.player.adjacentLiveChannel(
+            session.availableChannels,
+            liveChannelAnchorId,
+            -1
+        )
+    }
+    val nextLiveChannel = remember(session.availableChannels, liveChannelAnchorId) {
+        com.imax.player.ui.player.adjacentLiveChannel(
+            session.availableChannels,
+            liveChannelAnchorId,
+            1
+        )
+    }
     val showSwitchingOverlay = isChannelSwitching && !playerState.isPlaybackConfirmed
     val showBlockingPlaybackOverlay = !playerReady ||
         (playerState.playbackState == PlaybackState.BUFFERING && !playerState.isPlaybackConfirmed) ||
@@ -610,8 +616,8 @@ fun TvPlayerScreen(
         session.availableChannels.isNotEmpty(),
         session.previousEpisode?.id,
         session.nextEpisode?.id,
-        playerState.audioTracks.map { it.index },
-        playerState.subtitleTracks.map { it.index }
+        playerState.audioTracks.isNotEmpty(),
+        playerState.subtitleTracks.isNotEmpty()
     ) {
         tvPlayerUtilityActions(
             playbackKind = playbackKind,
@@ -1839,6 +1845,20 @@ private fun TvPlaybackOverlay(
     val nextEnabled = if (isLivePlayback) hasNextChannel else playerState.isSeekable
     val utilityListState = rememberLazyListState()
     var focusedUtilityAction by remember { mutableStateOf<TvOverlayAction?>(null) }
+    val resolutionBadge = remember(
+        playerState.videoWidth,
+        playerState.videoHeight,
+        playerState.currentVideoResolution
+    ) {
+        videoResolutionBadge(playerState.videoWidth, playerState.videoHeight)
+            .ifBlank { playerState.currentVideoResolution }
+    }
+    val fpsBadge = remember(playerState.currentVideoFps) {
+        playerState.currentVideoFps.replace("fps", "FPS", ignoreCase = true)
+    }
+    val networkSpeedBadge = remember(playerState.networkSpeedKbps) {
+        formatNetworkSpeed(playerState.networkSpeedKbps)
+    }
 
     LaunchedEffect(focusedUtilityAction, utilityActions) {
         val focusedIndex = utilityActions.indexOf(focusedUtilityAction)
@@ -1920,11 +1940,24 @@ private fun TvPlaybackOverlay(
                             label = stringResource(
                                 R.string.player_sleep_timer_badge,
                                 StringUtils.formatDuration(remainingMs)
-                            )
+                            ),
+                            compact = true
                         )
                     }
-                    if (playerState.currentVideoResolution.isNotBlank()) {
-                        TvStatusBadge(label = playerState.currentVideoResolution)
+                    if (resolutionBadge.isNotBlank()) {
+                        TvStatusBadge(label = resolutionBadge, compact = true)
+                    }
+                    if (fpsBadge.isNotBlank()) {
+                        TvStatusBadge(label = fpsBadge, compact = true)
+                    }
+                    if (networkSpeedBadge.isNotBlank()) {
+                        TvStatusBadge(
+                            label = stringResource(
+                                R.string.player_network_speed_badge,
+                                networkSpeedBadge
+                            ),
+                            compact = true
+                        )
                     }
                     if (isChannelSwitching) {
                         TvStatusBadge(
@@ -1948,17 +1981,26 @@ private fun TvPlaybackOverlay(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding(),
-                shape = RoundedCornerShape(28.dp),
+                shape = RoundedCornerShape(if (isLivePlayback) 22.dp else 28.dp),
                 color = Color.Black.copy(alpha = 0.72f),
                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
                 tonalElevation = 8.dp
             ) {
                 Column(
-                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 18.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp)
+                    modifier = Modifier.padding(
+                        horizontal = if (isLivePlayback) 18.dp else 22.dp,
+                        vertical = if (isLivePlayback) 12.dp else 18.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(
+                        if (isLivePlayback) 10.dp else 18.dp
+                    )
                 ) {
                     if (isLivePlayback && currentEpgProgram != null) {
-                        TvEpgStrip(currentProgram = currentEpgProgram, nextProgram = nextEpgProgram)
+                        TvEpgStrip(
+                            currentProgram = currentEpgProgram,
+                            nextProgram = nextEpgProgram,
+                            compact = true
+                        )
                     }
 
                     if (shouldShowProgress) {
@@ -1978,7 +2020,9 @@ private fun TvPlaybackOverlay(
 
                     Row(
                         modifier = Modifier.focusGroup(),
-                        horizontalArrangement = Arrangement.spacedBy(18.dp),
+                        horizontalArrangement = Arrangement.spacedBy(
+                            if (isLivePlayback) 12.dp else 18.dp
+                        ),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         TvActionButton(
@@ -1992,6 +2036,7 @@ private fun TvPlaybackOverlay(
                             upFocusRequester = primaryUpRequester,
                             downFocusRequester = firstUtilityRequester,
                             onFocused = { onActionFocused(TvOverlayAction.MAIN_PREVIOUS) },
+                            compact = isLivePlayback,
                             onClick = onPrevious
                         )
                         TvActionButton(
@@ -2010,6 +2055,7 @@ private fun TvPlaybackOverlay(
                             upFocusRequester = primaryUpRequester,
                             downFocusRequester = firstUtilityRequester,
                             onFocused = { onActionFocused(TvOverlayAction.PLAY_PAUSE) },
+                            compact = isLivePlayback,
                             onClick = onPlayPause
                         )
                         TvActionButton(
@@ -2023,6 +2069,7 @@ private fun TvPlaybackOverlay(
                             upFocusRequester = primaryUpRequester,
                             downFocusRequester = firstUtilityRequester,
                             onFocused = { onActionFocused(TvOverlayAction.MAIN_NEXT) },
+                            compact = isLivePlayback,
                             onClick = onNext
                         )
                     }
@@ -2032,8 +2079,13 @@ private fun TvPlaybackOverlay(
                         modifier = Modifier
                             .fillMaxWidth()
                             .focusGroup(),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp)
+                        horizontalArrangement = Arrangement.spacedBy(
+                            if (isLivePlayback) 10.dp else 14.dp
+                        ),
+                        contentPadding = PaddingValues(
+                            horizontal = 2.dp,
+                            vertical = if (isLivePlayback) 1.dp else 2.dp
+                        )
                     ) {
                         itemsIndexed(
                             items = utilityActions,
@@ -2086,6 +2138,7 @@ private fun TvPlaybackOverlay(
                                     focusedUtilityAction = action
                                     onActionFocused(action)
                                 },
+                                compact = isLivePlayback,
                                 onClick = clickAction
                             )
                         }
@@ -2099,7 +2152,8 @@ private fun TvPlaybackOverlay(
 @Composable
 private fun TvEpgStrip(
     currentProgram: com.imax.player.data.parser.EpgProgram,
-    nextProgram: com.imax.player.data.parser.EpgProgram?
+    nextProgram: com.imax.player.data.parser.EpgProgram?,
+    compact: Boolean = false
 ) {
     val nowMs = System.currentTimeMillis()
     val duration = (currentProgram.endTime - currentProgram.startTime).coerceAtLeast(1L)
@@ -2120,8 +2174,11 @@ private fun TvEpgStrip(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(
+                    horizontal = if (compact) 14.dp else 18.dp,
+                    vertical = if (compact) 9.dp else 14.dp
+                ),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 8.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Surface(
@@ -2132,13 +2189,17 @@ private fun TvEpgStrip(
                         text = stringResource(R.string.guide_now),
                         style = MaterialTheme.typography.labelMedium,
                         color = Color.White,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        modifier = Modifier.padding(
+                            horizontal = if (compact) 6.dp else 8.dp,
+                            vertical = if (compact) 2.dp else 3.dp
+                        )
                     )
                 }
                 Spacer(modifier = Modifier.width(10.dp))
                 Text(
                     text = currentProgram.title,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = if (compact) MaterialTheme.typography.titleSmall else
+                        MaterialTheme.typography.titleMedium,
                     color = Color.White,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -2147,7 +2208,8 @@ private fun TvEpgStrip(
                 Spacer(modifier = Modifier.width(12.dp))
                 Text(
                     text = "$startTime - $endTime",
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = if (compact) MaterialTheme.typography.bodySmall else
+                        MaterialTheme.typography.bodyMedium,
                     color = ImaxColors.TextSecondary
                 )
             }
@@ -2156,7 +2218,7 @@ private fun TvEpgStrip(
                 progress = { progress },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(3.dp)
+                    .height(if (compact) 2.dp else 3.dp)
                     .clip(RoundedCornerShape(2.dp)),
                 color = ImaxColors.Primary,
                 trackColor = Color.White.copy(alpha = 0.2f)
@@ -2165,7 +2227,8 @@ private fun TvEpgStrip(
             nextProgram?.let { next ->
                 Text(
                     text = stringResource(R.string.player_next_program, next.title),
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = if (compact) MaterialTheme.typography.bodySmall else
+                        MaterialTheme.typography.bodyMedium,
                     color = ImaxColors.TextSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -2593,7 +2656,10 @@ private fun TvPlayerPanelHost(
                             TvPanelOption(
                                 key = "settings:stream-info",
                                 title = stringResource(R.string.setting_stream_info),
-                                subtitle = playerState.currentVideoResolution.ifBlank { "—" },
+                                subtitle = videoResolutionBadge(
+                                    playerState.videoWidth,
+                                    playerState.videoHeight
+                                ).ifBlank { playerState.currentVideoResolution.ifBlank { "—" } },
                                 onClick = onOpenStreamInfoPanel
                             )
                         )
@@ -2621,13 +2687,18 @@ private fun TvPlayerPanelHost(
                             if (playerState.isPlaybackConfirmed) R.string.yes else R.string.no
                         ),
                         stringResource(R.string.player_info_resolution) to
-                            playerState.currentVideoResolution.ifBlank { "—" },
+                            videoResolutionBadge(
+                                playerState.videoWidth,
+                                playerState.videoHeight
+                            ).ifBlank { playerState.currentVideoResolution.ifBlank { "—" } },
                         stringResource(R.string.player_info_bitrate) to
                             playerState.currentVideoBitrate.ifBlank { "—" },
                         stringResource(R.string.player_info_codec) to
                             playerState.currentVideoCodec.ifBlank { "—" },
                         stringResource(R.string.player_info_fps) to
                             playerState.currentVideoFps.ifBlank { "—" },
+                        stringResource(R.string.player_info_network_speed) to
+                            formatNetworkSpeed(playerState.networkSpeedKbps).ifBlank { "—" },
                         stringResource(R.string.player_info_buffer) to stringResource(
                             R.string.player_seconds_value,
                             (playerState.bufferedPosition - playerState.currentPosition)
@@ -2997,7 +3068,8 @@ private fun TvActionButton(
     rightFocusRequester: FocusRequester? = null,
     upFocusRequester: FocusRequester? = null,
     downFocusRequester: FocusRequester? = null,
-    primary: Boolean = false
+    primary: Boolean = false,
+    compact: Boolean = false
 ) {
     // Focus belongs to this stable control node; changing Play/Pause text must not erase the
     // visual state while the actual Compose focus remains on the same node.
@@ -3044,7 +3116,7 @@ private fun TvActionButton(
                 if (it.isFocused) onFocused()
             }
             .clickable(enabled = enabled, onClick = onClick),
-        shape = RoundedCornerShape(28.dp),
+        shape = RoundedCornerShape(if (compact) 22.dp else 28.dp),
         color = focusState.backgroundColor,
         border = BorderStroke(
             width = focusState.borderWidth.coerceAtLeast(1.dp),
@@ -3057,19 +3129,34 @@ private fun TvActionButton(
     ) {
         Row(
             modifier = Modifier
-                .padding(horizontal = 24.dp, vertical = 18.dp),
+                .padding(
+                    horizontal = if (compact) 18.dp else 24.dp,
+                    vertical = if (compact) 12.dp else 18.dp
+                ),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 9.dp else 12.dp)
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = label,
                 tint = focusState.contentColor,
-                modifier = Modifier.size(if (primary) 42.dp else 34.dp)
+                modifier = Modifier.size(
+                    when {
+                        compact && primary -> 34.dp
+                        compact -> 28.dp
+                        primary -> 42.dp
+                        else -> 34.dp
+                    }
+                )
             )
             Text(
                 text = label,
-                style = if (primary) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
+                style = when {
+                    compact && primary -> MaterialTheme.typography.titleMedium
+                    compact -> MaterialTheme.typography.titleSmall
+                    primary -> MaterialTheme.typography.titleLarge
+                    else -> MaterialTheme.typography.titleMedium
+                },
                 color = focusState.contentColor,
                 fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Medium
             )
@@ -3088,6 +3175,7 @@ private fun TvActionChip(
     upFocusRequester: FocusRequester? = null,
     downFocusRequester: FocusRequester? = null,
     trapDirectionalFocus: Boolean = false,
+    compact: Boolean = false,
     onFocused: () -> Unit,
     onClick: () -> Unit
 ) {
@@ -3158,19 +3246,23 @@ private fun TvActionChip(
     ) {
         Row(
             modifier = Modifier
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(
+                    horizontal = if (compact) 13.dp else 16.dp,
+                    vertical = if (compact) 8.dp else 12.dp
+                ),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp)
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = label,
                 tint = focusState.contentColor,
-                modifier = Modifier.size(22.dp)
+                modifier = Modifier.size(if (compact) 20.dp else 22.dp)
             )
             Text(
                 text = label,
-                style = MaterialTheme.typography.titleMedium,
+                style = if (compact) MaterialTheme.typography.titleSmall else
+                    MaterialTheme.typography.titleMedium,
                 color = focusState.contentColor
             )
         }
@@ -3361,7 +3453,8 @@ private fun TvContentBadge(playbackKind: TvPlaybackKind) {
 private fun TvStatusBadge(
     label: String,
     background: Color = Color.White.copy(alpha = 0.08f),
-    contentColor: Color = Color.White
+    contentColor: Color = Color.White,
+    compact: Boolean = false
 ) {
     Surface(
         shape = RoundedCornerShape(999.dp),
@@ -3370,9 +3463,13 @@ private fun TvStatusBadge(
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelLarge,
+            style = if (compact) MaterialTheme.typography.labelMedium else
+                MaterialTheme.typography.labelLarge,
             color = contentColor,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+            modifier = Modifier.padding(
+                horizontal = if (compact) 10.dp else 14.dp,
+                vertical = if (compact) 5.dp else 8.dp
+            )
         )
     }
 }
@@ -3428,7 +3525,7 @@ internal fun TvSeekBar(
     onFocused: () -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    var scrubPosition by remember { mutableStateOf(currentPosition.coerceIn(0L, duration)) }
+    var scrubPosition by remember { mutableLongStateOf(currentPosition.coerceIn(0L, duration)) }
     var pendingSeekElapsedMs by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(currentPosition, duration, isFocused) {

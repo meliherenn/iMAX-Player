@@ -100,6 +100,8 @@
     <string name="player_info_bitrate">Bitrate</string>
     <string name="player_info_codec">Codec</string>
     <string name="player_info_fps">Frame rate</string>
+    <string name="player_info_network_speed">Network throughput</string>
+    <string name="player_network_speed_badge">NET %1$s</string>
     <string name="player_info_buffer">Buffer</string>
     <string name="player_info_source">Source</string>
     <string name="player_info_recovery">Recovery</string>
