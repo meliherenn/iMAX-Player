@@ -1,6 +1,7 @@
 package com.imax.player.ui.tv
 
 import android.app.Activity
+import android.os.SystemClock
 import android.view.KeyEvent as AndroidKeyEvent
 import android.view.WindowManager
 import android.widget.Toast
@@ -13,6 +14,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -27,16 +29,19 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
@@ -53,7 +58,6 @@ import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -67,6 +71,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -100,6 +105,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -114,10 +120,12 @@ import com.imax.player.core.designsystem.theme.ImaxColors
 import com.imax.player.core.model.Channel
 import com.imax.player.core.model.ContentType
 import com.imax.player.core.model.Episode
+import com.imax.player.core.model.Movie
 import com.imax.player.core.player.AspectRatioMode
 import com.imax.player.core.player.PlaybackState
 import com.imax.player.core.player.PlaybackDiagnostics
 import com.imax.player.core.player.PlayerState
+import com.imax.player.core.player.VideoQualityMode
 import com.imax.player.core.player.resolveRelativeSeekPosition
 
 import com.imax.player.ui.components.rememberTvFocusVisualState
@@ -136,7 +144,9 @@ internal enum class TvPlayerPanel {
     AUDIO,
     SUBTITLE,
     SCREEN_MODE,
+    QUALITY,
     SPEED,
+    SLEEP_TIMER,
     SETTINGS,
     STREAM_INFO
 }
@@ -146,7 +156,7 @@ private enum class TvPanelSide {
     END
 }
 
-private enum class TvOverlayAction {
+internal enum class TvOverlayAction {
     BACK,
     MAIN_PREVIOUS,
     PLAY_PAUSE,
@@ -162,8 +172,52 @@ private enum class TvOverlayAction {
     SETTINGS
 }
 
+internal enum class TvPlaybackKind {
+    MOVIE,
+    SERIES,
+    LIVE
+}
+
 private const val TV_PLAYER_LOG_TAG = "TvPlayerScreen"
 internal const val TV_PLAYER_SEEK_BAR_TEST_TAG = "tv_player_seek_bar"
+
+internal fun resolveTvPlaybackKind(
+    contentType: String,
+    hasLiveChannel: Boolean,
+    hasEpisode: Boolean
+): TvPlaybackKind = when {
+    hasLiveChannel || contentType.equals(ContentType.LIVE.name, ignoreCase = true) ->
+        TvPlaybackKind.LIVE
+
+    hasEpisode || contentType.equals(ContentType.SERIES.name, ignoreCase = true) ->
+        TvPlaybackKind.SERIES
+
+    else -> TvPlaybackKind.MOVIE
+}
+
+internal fun tvPlayerUtilityActions(
+    playbackKind: TvPlaybackKind,
+    hasChannels: Boolean,
+    hasPreviousEpisode: Boolean,
+    hasNextEpisode: Boolean,
+    hasAudioTracks: Boolean,
+    hasSubtitleTracks: Boolean
+): List<TvOverlayAction> = buildList {
+    if (playbackKind == TvPlaybackKind.LIVE) {
+        if (hasChannels) add(TvOverlayAction.CHANNELS)
+        add(TvOverlayAction.EPG)
+    }
+    if (playbackKind == TvPlaybackKind.SERIES && hasPreviousEpisode) {
+        add(TvOverlayAction.PREVIOUS_EPISODE)
+    }
+    if (playbackKind == TvPlaybackKind.SERIES && hasNextEpisode) {
+        add(TvOverlayAction.NEXT_EPISODE)
+    }
+    if (hasAudioTracks) add(TvOverlayAction.AUDIO)
+    if (hasSubtitleTracks) add(TvOverlayAction.SUBTITLE)
+    add(TvOverlayAction.SCREEN_MODE)
+    add(TvOverlayAction.SETTINGS)
+}
 
 /**
  * The player owns only these horizontal panel transitions. The action stays explicit even
@@ -212,6 +266,37 @@ internal fun tvPlayerHiddenDirectionalAction(
 internal fun tvSeekStepSeconds(stepMs: Long): Long =
     (((stepMs.coerceAtLeast(1L) - 1L) / 1_000L) + 1L).coerceAtLeast(1L)
 
+internal fun tvResolvedScrubPosition(
+    enginePosition: Long,
+    localPosition: Long,
+    duration: Long,
+    pendingAgeMs: Long,
+    pendingTimeoutMs: Long = 1_500L,
+    catchUpToleranceMs: Long = 1_500L
+): Long {
+    val boundedEngine = enginePosition.coerceIn(0L, duration.coerceAtLeast(0L))
+    val boundedLocal = localPosition.coerceIn(0L, duration.coerceAtLeast(0L))
+    val shouldKeepPendingTarget = pendingAgeMs in 0L..pendingTimeoutMs &&
+        kotlin.math.abs(boundedEngine - boundedLocal) > catchUpToleranceMs
+    return if (shouldKeepPendingTarget) boundedLocal else boundedEngine
+}
+
+internal fun tvMoviePlaybackSubtitle(movie: Movie?): String = movie
+    ?.let { metadata ->
+        listOfNotNull(
+            metadata.year.takeIf { it > 0 }?.toString(),
+            metadata.genre.takeIf { it.isNotBlank() }
+        ).joinToString(" • ")
+    }
+    .orEmpty()
+
+internal fun tvSupportsQualitySelection(
+    engineName: String,
+    isAdaptiveStream: Boolean,
+    availableQualityCount: Int
+): Boolean = engineName.equals("EXOPLAYER", ignoreCase = true) &&
+    (isAdaptiveStream || availableQualityCount > 1)
+
 internal fun tvPlayerPanelDirectionalAction(
     isLivePlayback: Boolean,
     activePanel: TvPlayerPanel,
@@ -224,6 +309,15 @@ internal fun tvPlayerPanelDirectionalAction(
         direction == TvPlayerPanelDirection.RIGHT -> TvPlayerPanelDirectionalAction.OPEN_CHANNELS
 
     else -> TvPlayerPanelDirectionalAction.NONE
+}
+
+internal fun tvPlayerPanelBackTarget(
+    activePanel: TvPlayerPanel,
+    parentPanel: TvPlayerPanel
+): TvPlayerPanel = when {
+    activePanel == TvPlayerPanel.CATEGORIES -> TvPlayerPanel.CHANNELS
+    parentPanel != TvPlayerPanel.NONE -> parentPanel
+    else -> TvPlayerPanel.NONE
 }
 
 /**
@@ -278,11 +372,42 @@ private fun TvPanelSide.edgeShape(cornerRadius: Dp): RoundedCornerShape {
 }
 
 
-private fun nextAspectRatioMode(current: AspectRatioMode): AspectRatioMode {
-    val modes = AspectRatioMode.entries
-    val index = modes.indexOf(current).takeIf { it >= 0 } ?: 0
-    return modes[(index + 1) % modes.size]
-}
+@Composable
+private fun tvAspectRatioLabel(mode: AspectRatioMode): String = stringResource(
+    when (mode) {
+        AspectRatioMode.AUTO -> R.string.player_aspect_auto
+        AspectRatioMode.FIT -> R.string.player_aspect_fit
+        AspectRatioMode.FILL -> R.string.player_aspect_fill
+        AspectRatioMode.ZOOM -> R.string.player_aspect_zoom
+        AspectRatioMode.STRETCH -> R.string.player_aspect_stretch
+        AspectRatioMode.ORIGINAL -> R.string.player_aspect_original
+        AspectRatioMode.FORCE_16_9 -> R.string.player_aspect_16_9
+        AspectRatioMode.FORCE_4_3 -> R.string.player_aspect_4_3
+    }
+)
+
+@Composable
+private fun tvQualityModeLabel(mode: VideoQualityMode): String = stringResource(
+    when (mode) {
+        VideoQualityMode.AUTO -> R.string.player_quality_auto
+        VideoQualityMode.BEST -> R.string.player_quality_best
+        VideoQualityMode.BALANCED -> R.string.player_quality_balanced
+        VideoQualityMode.DATA_SAVER -> R.string.player_quality_data_saver
+    }
+)
+
+@Composable
+private fun tvPlaybackStateLabel(state: PlaybackState): String = stringResource(
+    when (state) {
+        PlaybackState.IDLE -> R.string.player_state_idle
+        PlaybackState.BUFFERING -> R.string.player_state_buffering
+        PlaybackState.PLAYING -> R.string.player_state_playing
+        PlaybackState.PAUSED -> R.string.player_state_paused
+        PlaybackState.ENDED -> R.string.player_state_ended
+        PlaybackState.ERROR -> R.string.player_state_error
+        PlaybackState.STOPPED -> R.string.player_state_stopped
+    }
+)
 
 private fun tvChannelPanelSubtitle(
     epgProgram: com.imax.player.data.parser.EpgProgram?
@@ -420,6 +545,7 @@ fun TvPlayerScreen(
     val channelListEpgPrograms by viewModel.channelListEpgPrograms.collectAsStateWithLifecycle()
     val currentChannelEpgPrograms by viewModel.currentChannelEpgPrograms.collectAsStateWithLifecycle()
     val channelBrowserChannels by viewModel.channelBrowserChannels.collectAsStateWithLifecycle()
+    val sleepTimerState by viewModel.sleepTimerState.collectAsStateWithLifecycle()
 
     val lifecycleOwner = LocalLifecycleOwner.current
     val context = LocalContext.current
@@ -431,8 +557,13 @@ fun TvPlayerScreen(
         }
     }
 
-    val isLivePlayback = contentType == ContentType.LIVE.name || session.currentChannel != null
-    val isSeriesPlayback = contentType == ContentType.SERIES.name || session.currentEpisode != null
+    val playbackKind = resolveTvPlaybackKind(
+        contentType = contentType,
+        hasLiveChannel = session.currentChannel != null,
+        hasEpisode = session.currentEpisode != null
+    )
+    val isLivePlayback = playbackKind == TvPlaybackKind.LIVE
+    val isSeriesPlayback = playbackKind == TvPlaybackKind.SERIES
     val isChannelSwitching = liveChannelSwitch.isSwitching
     val liveChannelAnchorId = liveChannelSwitch.targetChannelId ?: session.currentChannel?.id ?: contentId
     val previousLiveChannel = com.imax.player.ui.player.adjacentLiveChannel(
@@ -449,27 +580,61 @@ fun TvPlayerScreen(
     val showBlockingPlaybackOverlay = !playerReady ||
         (playerState.playbackState == PlaybackState.BUFFERING && !playerState.isPlaybackConfirmed) ||
         showSwitchingOverlay
-    val displayTitle = session.title.ifBlank { title }
+    val displayTitle = when (playbackKind) {
+        TvPlaybackKind.SERIES -> session.series?.name?.takeIf(String::isNotBlank)
+            ?: session.title.ifBlank { title }
+        else -> session.title.ifBlank { title }
+    }
+    val displaySubtitle = when (playbackKind) {
+        TvPlaybackKind.LIVE -> tvPlaybackSubtitle(
+            isLivePlayback = true,
+            isSeriesPlayback = false,
+            sessionEpisode = null,
+            currentChannel = session.currentChannel,
+            liveGroup = session.liveGroup
+        )
+        TvPlaybackKind.SERIES -> tvPlaybackSubtitle(
+            isLivePlayback = false,
+            isSeriesPlayback = true,
+            sessionEpisode = session.currentEpisode,
+            currentChannel = null,
+            liveGroup = ""
+        )
+        TvPlaybackKind.MOVIE -> tvMoviePlaybackSubtitle(session.movie)
+    }
     val playbackActive = playerState.playbackState == PlaybackState.PLAYING ||
         playerState.playbackState == PlaybackState.BUFFERING ||
         isChannelSwitching
+    val utilityActions = remember(
+        playbackKind,
+        session.availableChannels.isNotEmpty(),
+        session.previousEpisode?.id,
+        session.nextEpisode?.id,
+        playerState.audioTracks.map { it.index },
+        playerState.subtitleTracks.map { it.index }
+    ) {
+        tvPlayerUtilityActions(
+            playbackKind = playbackKind,
+            hasChannels = session.availableChannels.isNotEmpty(),
+            hasPreviousEpisode = session.previousEpisode != null,
+            hasNextEpisode = session.nextEpisode != null,
+            hasAudioTracks = playerState.audioTracks.isNotEmpty(),
+            hasSubtitleTracks = playerState.subtitleTracks.isNotEmpty()
+        )
+    }
     val availableOverlayActions = remember(
-        isLivePlayback,
-        isSeriesPlayback,
+        playbackKind,
         playerState.isSeekable,
         previousLiveChannel?.id,
         nextLiveChannel?.id,
-        session.previousEpisode?.id,
-        session.nextEpisode?.id
+        utilityActions
     ) {
         buildSet {
             add(TvOverlayAction.BACK)
             add(TvOverlayAction.PLAY_PAUSE)
-            if (isLivePlayback) {
+            if (playbackKind == TvPlaybackKind.LIVE) {
                 if (previousLiveChannel != null) add(TvOverlayAction.MAIN_PREVIOUS)
                 if (nextLiveChannel != null) add(TvOverlayAction.MAIN_NEXT)
-                add(TvOverlayAction.CHANNELS)
-                add(TvOverlayAction.EPG)
             } else {
                 if (playerState.isSeekable) {
                     add(TvOverlayAction.MAIN_PREVIOUS)
@@ -477,16 +642,7 @@ fun TvPlayerScreen(
                     add(TvOverlayAction.SEEK)
                 }
             }
-            if (isSeriesPlayback && session.previousEpisode != null) {
-                add(TvOverlayAction.PREVIOUS_EPISODE)
-            }
-            if (isSeriesPlayback && session.nextEpisode != null) {
-                add(TvOverlayAction.NEXT_EPISODE)
-            }
-            add(TvOverlayAction.AUDIO)
-            add(TvOverlayAction.SUBTITLE)
-            add(TvOverlayAction.SCREEN_MODE)
-            add(TvOverlayAction.SETTINGS)
+            addAll(utilityActions)
         }
     }
 
@@ -497,6 +653,9 @@ fun TvPlayerScreen(
 
     var overlayVisible by rememberSaveable { mutableStateOf(true) }
     var activePanel by rememberSaveable { mutableStateOf(TvPlayerPanel.NONE) }
+    var panelReturnTarget by rememberSaveable { mutableStateOf(TvPlayerPanel.NONE) }
+    var panelOriginOverlayVisible by rememberSaveable { mutableStateOf(true) }
+    var settingsPreferredFocusKey by rememberSaveable { mutableStateOf<String?>(null) }
     var channelPanelGroup by rememberSaveable { mutableStateOf<String?>(null) }
     val sessionPanelGroup = session.liveGroup
         .takeIf { it.isNotBlank() }
@@ -508,12 +667,16 @@ fun TvPlayerScreen(
             emptyList()
         }
     }
-    var lastOverlayAction by rememberSaveable {
-        mutableStateOf(if (isLivePlayback) TvOverlayAction.CHANNELS else TvOverlayAction.PLAY_PAUSE)
+    val defaultOverlayAction = if (
+        isLivePlayback && TvOverlayAction.CHANNELS in availableOverlayActions
+    ) {
+        TvOverlayAction.CHANNELS
+    } else {
+        TvOverlayAction.PLAY_PAUSE
     }
-    var requestedOverlayAction by rememberSaveable {
-        mutableStateOf(if (isLivePlayback) TvOverlayAction.CHANNELS else TvOverlayAction.PLAY_PAUSE)
-    }
+    var lastOverlayAction by rememberSaveable { mutableStateOf(defaultOverlayAction) }
+    var requestedOverlayAction by rememberSaveable { mutableStateOf(defaultOverlayAction) }
+    var currentOverlayAction by remember { mutableStateOf<TvOverlayAction?>(null) }
     var interactionVersion by remember { mutableIntStateOf(0) }
     var isExiting by rememberSaveable { mutableStateOf(false) }
     var channelNumberInput by remember { mutableStateOf("") }
@@ -521,6 +684,7 @@ fun TvPlayerScreen(
     var transientZapTitle by rememberSaveable { mutableStateOf("") }
     var transientZapVersion by remember { mutableIntStateOf(0) }
     var transientSeekPosition by remember { mutableStateOf<Long?>(null) }
+    var transientPlaybackWillPlay by remember { mutableStateOf<Boolean?>(null) }
     val showPlaybackError =
         (playerState.playbackState == PlaybackState.ERROR || !liveChannelSwitch.errorMessage.isNullOrBlank()) &&
             !isChannelSwitching &&
@@ -536,9 +700,19 @@ fun TvPlayerScreen(
 
     LaunchedEffect(url, contentId, isLivePlayback, settings.startFullscreenLive) {
         overlayVisible = !(isLivePlayback && settings.startFullscreenLive)
-        val defaultAction = if (isLivePlayback) TvOverlayAction.CHANNELS else TvOverlayAction.PLAY_PAUSE
+        val defaultAction = if (
+            isLivePlayback && TvOverlayAction.CHANNELS in availableOverlayActions
+        ) {
+            TvOverlayAction.CHANNELS
+        } else {
+            TvOverlayAction.PLAY_PAUSE
+        }
         lastOverlayAction = defaultAction
         requestedOverlayAction = defaultAction
+        currentOverlayAction = null
+        panelReturnTarget = TvPlayerPanel.NONE
+        panelOriginOverlayVisible = overlayVisible
+        settingsPreferredFocusKey = null
         if (!overlayVisible) {
             activePanel = TvPlayerPanel.NONE
         }
@@ -546,6 +720,7 @@ fun TvPlayerScreen(
         transientZapAction = null
         transientZapTitle = ""
         transientSeekPosition = null
+        transientPlaybackWillPlay = null
     }
 
     fun showOverlay(action: TvOverlayAction = lastOverlayAction) {
@@ -564,12 +739,28 @@ fun TvPlayerScreen(
         Timber.tag(TV_PLAYER_LOG_TAG).d("hideOverlay panel=%s", activePanel)
         overlayVisible = false
         activePanel = TvPlayerPanel.NONE
+        panelReturnTarget = TvPlayerPanel.NONE
         registerInteraction()
     }
 
     fun closePanel() {
-        activePanel = TvPlayerPanel.NONE
-        showOverlay(lastOverlayAction)
+        val backTarget = tvPlayerPanelBackTarget(activePanel, panelReturnTarget)
+        if (backTarget != TvPlayerPanel.NONE) {
+            activePanel = backTarget
+            if (backTarget == panelReturnTarget) {
+                panelReturnTarget = TvPlayerPanel.NONE
+            }
+            overlayVisible = true
+            registerInteraction()
+        } else {
+            activePanel = TvPlayerPanel.NONE
+            if (panelOriginOverlayVisible) {
+                showOverlay(lastOverlayAction)
+            } else {
+                overlayVisible = false
+                registerInteraction()
+            }
+        }
     }
 
     fun showTransientZapFeedback(action: TvOverlayAction, title: String) {
@@ -587,6 +778,7 @@ fun TvPlayerScreen(
         transientZapAction = null
         transientZapTitle = ""
         transientSeekPosition = null
+        transientPlaybackWillPlay = null
     }
 
     fun resolvedOverlayAction(action: TvOverlayAction): TvOverlayAction {
@@ -607,15 +799,15 @@ fun TvPlayerScreen(
 
     fun handleBack(): Boolean {
         return when {
+            channelNumberInput.isNotBlank() -> {
+                channelNumberInput = ""
+                true
+            }
+
             showPlaybackError -> {
                 // The error surface is modal. Hiding an underlying overlay leaves the error in
                 // place and makes Back feel ignored; match its visible Cancel action instead.
                 exitPlayer()
-                true
-            }
-
-            activePanel == TvPlayerPanel.CATEGORIES -> {
-                activePanel = TvPlayerPanel.CHANNELS
                 true
             }
 
@@ -709,17 +901,38 @@ fun TvPlayerScreen(
         }
     }
 
-    LaunchedEffect(overlayVisible, activePanel, requestedOverlayAction, availableOverlayActions) {
+    LaunchedEffect(availableOverlayActions, currentOverlayAction) {
         val targetAction = resolvedOverlayAction(requestedOverlayAction)
         if (requestedOverlayAction != targetAction) {
             requestedOverlayAction = targetAction
-            return@LaunchedEffect
         }
         if (lastOverlayAction !in availableOverlayActions) {
             lastOverlayAction = targetAction
         }
+        if (
+            overlayVisible &&
+            activePanel == TvPlayerPanel.NONE &&
+            currentOverlayAction != null &&
+            currentOverlayAction !in availableOverlayActions
+        ) {
+            currentOverlayAction = null
+            requestedOverlayAction = targetAction
+        }
+    }
 
+    LaunchedEffect(
+        showPlaybackError,
+        showBlockingPlaybackOverlay,
+        overlayVisible,
+        activePanel,
+        requestedOverlayAction
+    ) {
+        val targetAction = resolvedOverlayAction(requestedOverlayAction)
         when {
+            showPlaybackError -> Unit
+            showBlockingPlaybackOverlay -> {
+                rootFocusRequester.requestFocusWhenReady("player blocking surface")
+            }
             activePanel != TvPlayerPanel.NONE -> Unit
             overlayVisible -> {
                 Timber.tag(TV_PLAYER_LOG_TAG).d(
@@ -731,11 +944,7 @@ fun TvPlayerScreen(
                     .getValue(targetAction)
                     .requestFocusWhenReady("player overlay action $targetAction")
                 if (!focused) {
-                    val fallbackAction = if (isLivePlayback) {
-                        TvOverlayAction.CHANNELS
-                    } else {
-                        TvOverlayAction.PLAY_PAUSE
-                    }
+                    val fallbackAction = defaultOverlayAction
                     if (fallbackAction != targetAction && fallbackAction in availableOverlayActions) {
                         requestedOverlayAction = fallbackAction
                     }
@@ -747,9 +956,15 @@ fun TvPlayerScreen(
         }
     }
 
-    LaunchedEffect(overlayVisible, activePanel, interactionVersion, playerState.isPlaying) {
+    LaunchedEffect(
+        overlayVisible,
+        activePanel,
+        interactionVersion,
+        playerState.isPlaying,
+        settings.controllerAutoHideMs
+    ) {
         if (overlayVisible && activePanel == TvPlayerPanel.NONE && playerState.isPlaying) {
-            kotlinx.coroutines.delay(6500)
+            kotlinx.coroutines.delay(settings.controllerAutoHideMs.coerceAtLeast(1_000L))
             if (overlayVisible && activePanel == TvPlayerPanel.NONE && playerState.isPlaying) {
                 overlayVisible = false
             }
@@ -778,7 +993,7 @@ fun TvPlayerScreen(
                 viewModel.loadChannelBrowser(channelPanelGroup)
                 registerInteraction()
             } else {
-                showOverlay(TvOverlayAction.CHANNELS)
+                showOverlay(defaultOverlayAction)
             }
         }
     }
@@ -818,14 +1033,28 @@ fun TvPlayerScreen(
                 val channels = session.availableChannels
                 val targetIndex = targetNumber - 1
                 if (targetIndex in channels.indices) {
-                    viewModel.playChannel(channels[targetIndex])
+                    val targetChannel = channels[targetIndex]
+                    viewModel.playChannel(targetChannel)
+                    hideOverlay()
+                    showTransientZapFeedback(TvOverlayAction.MAIN_NEXT, targetChannel.name)
                 }
             }
         }
     }
 
-    fun openRemotePanel(panel: TvPlayerPanel, action: TvOverlayAction = TvOverlayAction.SETTINGS): Boolean {
+    fun openRemotePanel(
+        panel: TvPlayerPanel,
+        action: TvOverlayAction = TvOverlayAction.SETTINGS,
+        returnTarget: TvPlayerPanel = TvPlayerPanel.NONE,
+        preferredSettingsKey: String? = null
+    ): Boolean {
         clearTransientZapFeedback()
+        channelNumberInput = ""
+        if (activePanel == TvPlayerPanel.NONE) {
+            panelOriginOverlayVisible = overlayVisible
+        }
+        panelReturnTarget = returnTarget
+        settingsPreferredFocusKey = preferredSettingsKey
         requestedOverlayAction = action
         overlayVisible = true
         activePanel = panel
@@ -857,6 +1086,7 @@ fun TvPlayerScreen(
         requestedOverlayAction = TvOverlayAction.CHANNELS
         overlayVisible = true
         activePanel = TvPlayerPanel.CHANNELS
+        panelReturnTarget = TvPlayerPanel.NONE
         registerInteraction()
     }
 
@@ -869,15 +1099,16 @@ fun TvPlayerScreen(
     fun handleRemotePlayPause(forcePlay: Boolean? = null): Boolean {
         registerInteraction()
         clearTransientZapFeedback()
-        showOverlay(TvOverlayAction.PLAY_PAUSE)
-
-        val shouldToggle = when (forcePlay) {
-            true -> !playerState.isPlaying
-            false -> playerState.isPlaying
-            null -> true
-        }
+        val willPlay = forcePlay ?: !playerState.isPlaying
+        val shouldToggle = willPlay != playerState.isPlaying
         if (shouldToggle) {
             viewModel.togglePlayPause()
+        }
+        if (overlayVisible) {
+            showOverlay(TvOverlayAction.PLAY_PAUSE)
+        } else {
+            transientPlaybackWillPlay = willPlay
+            showTransientZapFeedback(TvOverlayAction.PLAY_PAUSE, displayTitle)
         }
         return true
     }
@@ -930,7 +1161,7 @@ fun TvPlayerScreen(
             if (targetChannel != null) {
                 showTransientZapFeedback(TvOverlayAction.MAIN_PREVIOUS, targetChannel.name)
                 viewModel.playPreviousChannel()
-            } else {
+            } else if (overlayVisible) {
                 clearTransientZapFeedback()
                 showOverlay(TvOverlayAction.MAIN_PREVIOUS)
             }
@@ -959,7 +1190,7 @@ fun TvPlayerScreen(
             if (targetChannel != null) {
                 showTransientZapFeedback(TvOverlayAction.MAIN_NEXT, targetChannel.name)
                 viewModel.playNextChannel()
-            } else {
+            } else if (overlayVisible) {
                 clearTransientZapFeedback()
                 showOverlay(TvOverlayAction.MAIN_NEXT)
             }
@@ -973,12 +1204,15 @@ fun TvPlayerScreen(
         return true
     }
 
+    val rootCanOwnFocus = !showPlaybackError &&
+        (showBlockingPlaybackOverlay || (activePanel == TvPlayerPanel.NONE && !overlayVisible))
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
             .focusRequester(rootFocusRequester)
-            .focusable()
+            .focusable(enabled = rootCanOwnFocus)
             .onPreviewKeyEvent { event ->
                 if (isExiting) {
                     return@onPreviewKeyEvent true
@@ -1072,13 +1306,7 @@ fun TvPlayerScreen(
                         if (!overlayVisible && activePanel == TvPlayerPanel.NONE) {
                             clearTransientZapFeedback()
                             Timber.tag(TV_PLAYER_LOG_TAG).d("remote center opens overlay")
-                            showOverlay(
-                                if (isLivePlayback) {
-                                    TvOverlayAction.CHANNELS
-                                } else {
-                                    TvOverlayAction.PLAY_PAUSE
-                                }
-                            )
+                            showOverlay(defaultOverlayAction)
                             true
                         } else {
                             false
@@ -1246,32 +1474,30 @@ fun TvPlayerScreen(
         }
 
         AnimatedVisibility(
-            visible = !showPlaybackError && overlayVisible && activePanel == TvPlayerPanel.NONE,
+            visible = !showPlaybackError &&
+                !showBlockingPlaybackOverlay &&
+                overlayVisible &&
+                activePanel == TvPlayerPanel.NONE,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize()
         ) {
             TvPlaybackOverlay(
                 title = displayTitle,
-                subtitle = tvPlaybackSubtitle(
-                    isLivePlayback = isLivePlayback,
-                    isSeriesPlayback = isSeriesPlayback,
-                    sessionEpisode = session.currentEpisode,
-                    currentChannel = session.currentChannel,
-                    liveGroup = session.liveGroup
-                ),
+                subtitle = displaySubtitle,
+                playbackKind = playbackKind,
+                utilityActions = utilityActions,
                 playerState = playerState,
                 isLivePlayback = isLivePlayback,
-                isSeriesPlayback = isSeriesPlayback,
                 isChannelSwitching = isChannelSwitching,
                 currentEpgProgram = currentEpgProgram,
                 nextEpgProgram = nextEpgProgram,
                 hasPreviousChannel = previousLiveChannel != null,
                 hasNextChannel = nextLiveChannel != null,
-                hasPreviousEpisode = session.previousEpisode != null,
-                hasNextEpisode = session.nextEpisode != null,
+                sleepTimerRemainingMs = sleepTimerState.remainingMs.takeIf { sleepTimerState.isActive },
                 overlayActionRequesters = overlayActionRequesters,
                 onActionFocused = { action ->
+                    currentOverlayAction = action
                     lastOverlayAction = action
                     registerInteraction()
                 },
@@ -1308,29 +1534,24 @@ fun TvPlayerScreen(
                 },
                 onOpenEpg = {
                     registerInteraction()
-                    viewModel.loadEpgProgramsForChannel(session.currentChannel)
-                    activePanel = TvPlayerPanel.EPG
-                    overlayVisible = true
+                    openLiveEpgPanel()
                 },
                 onOpenAudio = {
                     registerInteraction()
-                    activePanel = TvPlayerPanel.AUDIO
-                    overlayVisible = true
+                    openRemotePanel(TvPlayerPanel.AUDIO, TvOverlayAction.AUDIO)
                 },
                 onOpenSubtitle = {
                     registerInteraction()
-                    activePanel = TvPlayerPanel.SUBTITLE
-                    overlayVisible = true
+                    openRemotePanel(TvPlayerPanel.SUBTITLE, TvOverlayAction.SUBTITLE)
                 },
                 onOpenScreenMode = {
                     registerInteraction()
-                    activePanel = TvPlayerPanel.SCREEN_MODE
-                    overlayVisible = true
+                    openRemotePanel(TvPlayerPanel.SCREEN_MODE, TvOverlayAction.SCREEN_MODE)
                 },
                 onOpenSettings = {
                     registerInteraction()
-                    activePanel = TvPlayerPanel.SETTINGS
-                    overlayVisible = true
+                    settingsPreferredFocusKey = null
+                    openRemotePanel(TvPlayerPanel.SETTINGS, TvOverlayAction.SETTINGS)
                 },
                 onPreviousEpisode = {
                     registerInteraction()
@@ -1343,12 +1564,24 @@ fun TvPlayerScreen(
             )
         }
 
-        if (!showPlaybackError && activePanel != TvPlayerPanel.NONE) {
+        if (
+            !showPlaybackError &&
+            !showBlockingPlaybackOverlay &&
+            activePanel != TvPlayerPanel.NONE
+        ) {
             TvPlayerPanelHost(
                 modifier = Modifier.fillMaxSize(),
                 activePanel = activePanel,
+                playbackKind = playbackKind,
+                hasParentPanel = panelReturnTarget != TvPlayerPanel.NONE,
+                preferredSettingsKey = settingsPreferredFocusKey,
                 playerState = playerState,
                 diagnostics = diagnostics,
+                supportsQualitySelection = tvSupportsQualitySelection(
+                    engineName = diagnostics.engineName,
+                    isAdaptiveStream = playerState.isAdaptiveStream,
+                    availableQualityCount = playerState.availableQualities.count { it.index >= 0 }
+                ),
                 channels = channelPanelChannels,
                 channelGroups = session.liveGroups,
                 selectedChannelGroup = channelPanelGroup,
@@ -1358,7 +1591,10 @@ fun TvPlayerScreen(
                 currentChannelEpgPrograms = currentChannelEpgPrograms.ifEmpty {
                     listOfNotNull(currentEpgProgram, nextEpgProgram)
                 },
-                isChannelSwitching = isChannelSwitching,
+                sleepTimerActive = sleepTimerState.isActive,
+                sleepTimerSelectedMinutes = sleepTimerState.selectedMinutes,
+                sleepTimerRemainingMs = sleepTimerState.remainingMs,
+                sleepTimerOptions = viewModel.sleepTimerOptions,
                 onDismiss = ::closePanel,
                 onSelectChannel = { channel ->
                     viewModel.playChannel(channel)
@@ -1389,10 +1625,67 @@ fun TvPlayerScreen(
                     viewModel.setSpeed(it)
                     closePanel()
                 },
-                onOpenAudioPanel = { activePanel = TvPlayerPanel.AUDIO },
-                onOpenSubtitlePanel = { activePanel = TvPlayerPanel.SUBTITLE },
-                onOpenSpeedPanel = { activePanel = TvPlayerPanel.SPEED },
-                onOpenStreamInfoPanel = { activePanel = TvPlayerPanel.STREAM_INFO },
+                onSelectQualityMode = {
+                    viewModel.setVideoQualityMode(it)
+                    closePanel()
+                },
+                onSelectVideoTrack = {
+                    viewModel.selectVideoTrack(it)
+                    closePanel()
+                },
+                onSelectSleepTimer = {
+                    if (it == null) viewModel.cancelSleepTimer() else viewModel.setSleepTimer(it)
+                    closePanel()
+                },
+                onOpenScreenModePanel = {
+                    openRemotePanel(
+                        TvPlayerPanel.SCREEN_MODE,
+                        returnTarget = TvPlayerPanel.SETTINGS,
+                        preferredSettingsKey = "settings:aspect-ratio"
+                    )
+                },
+                onOpenQualityPanel = {
+                    openRemotePanel(
+                        TvPlayerPanel.QUALITY,
+                        returnTarget = TvPlayerPanel.SETTINGS,
+                        preferredSettingsKey = "settings:quality"
+                    )
+                },
+                onOpenAudioPanel = {
+                    openRemotePanel(
+                        TvPlayerPanel.AUDIO,
+                        returnTarget = TvPlayerPanel.SETTINGS,
+                        preferredSettingsKey = "settings:audio"
+                    )
+                },
+                onOpenSubtitlePanel = {
+                    openRemotePanel(
+                        TvPlayerPanel.SUBTITLE,
+                        returnTarget = TvPlayerPanel.SETTINGS,
+                        preferredSettingsKey = "settings:subtitle"
+                    )
+                },
+                onOpenSpeedPanel = {
+                    openRemotePanel(
+                        TvPlayerPanel.SPEED,
+                        returnTarget = TvPlayerPanel.SETTINGS,
+                        preferredSettingsKey = "settings:speed"
+                    )
+                },
+                onOpenSleepTimerPanel = {
+                    openRemotePanel(
+                        TvPlayerPanel.SLEEP_TIMER,
+                        returnTarget = TvPlayerPanel.SETTINGS,
+                        preferredSettingsKey = "settings:sleep-timer"
+                    )
+                },
+                onOpenStreamInfoPanel = {
+                    openRemotePanel(
+                        TvPlayerPanel.STREAM_INFO,
+                        returnTarget = TvPlayerPanel.SETTINGS,
+                        preferredSettingsKey = "settings:stream-info"
+                    )
+                },
                 onRetry = {
                     viewModel.retryCurrent()
                     closePanel()
@@ -1450,6 +1743,9 @@ fun TvPlayerScreen(
                 ) {
                     Icon(
                         imageVector = when {
+                            transientZapAction == TvOverlayAction.PLAY_PAUSE &&
+                                transientPlaybackWillPlay == true -> Icons.Filled.PlayArrow
+                            transientZapAction == TvOverlayAction.PLAY_PAUSE -> Icons.Filled.Pause
                             isLivePlayback && transientZapAction == TvOverlayAction.MAIN_PREVIOUS ->
                                 Icons.Filled.SkipPrevious
                             isLivePlayback -> Icons.Filled.SkipNext
@@ -1462,6 +1758,11 @@ fun TvPlayerScreen(
                     Column {
                         Text(
                             text = when {
+                                transientZapAction == TvOverlayAction.PLAY_PAUSE &&
+                                    transientPlaybackWillPlay == true ->
+                                    stringResource(R.string.player_playing_feedback)
+                                transientZapAction == TvOverlayAction.PLAY_PAUSE ->
+                                    stringResource(R.string.player_paused_feedback)
                                 isLivePlayback && transientZapAction == TvOverlayAction.MAIN_PREVIOUS ->
                                     stringResource(R.string.previous_channel)
                                 isLivePlayback -> stringResource(R.string.next_channel)
@@ -1497,16 +1798,16 @@ fun TvPlayerScreen(
 private fun TvPlaybackOverlay(
     title: String,
     subtitle: String,
+    playbackKind: TvPlaybackKind,
+    utilityActions: List<TvOverlayAction>,
     playerState: PlayerState,
     isLivePlayback: Boolean,
-    isSeriesPlayback: Boolean,
     isChannelSwitching: Boolean,
     currentEpgProgram: com.imax.player.data.parser.EpgProgram?,
     nextEpgProgram: com.imax.player.data.parser.EpgProgram?,
     hasPreviousChannel: Boolean,
     hasNextChannel: Boolean,
-    hasPreviousEpisode: Boolean,
-    hasNextEpisode: Boolean,
+    sleepTimerRemainingMs: Long?,
     overlayActionRequesters: Map<TvOverlayAction, FocusRequester>,
     onActionFocused: (TvOverlayAction) -> Unit,
     seekBackwardMs: Long,
@@ -1526,35 +1827,30 @@ private fun TvPlaybackOverlay(
     onNextEpisode: () -> Unit
 ) {
     val shouldShowProgress = !isLivePlayback && playerState.duration > 0L && playerState.isSeekable
-    val utilityActions = remember(
-        isLivePlayback,
-        isSeriesPlayback,
-        hasPreviousEpisode,
-        hasNextEpisode
-    ) {
-        buildList {
-            if (isLivePlayback) {
-                add(TvOverlayAction.CHANNELS)
-                add(TvOverlayAction.EPG)
-            }
-            if (isSeriesPlayback && hasPreviousEpisode) {
-                add(TvOverlayAction.PREVIOUS_EPISODE)
-            }
-            if (isSeriesPlayback && hasNextEpisode) {
-                add(TvOverlayAction.NEXT_EPISODE)
-            }
-            add(TvOverlayAction.AUDIO)
-            add(TvOverlayAction.SUBTITLE)
-            add(TvOverlayAction.SCREEN_MODE)
-            add(TvOverlayAction.SETTINGS)
+    val primaryUpRequester = overlayActionRequesters.getValue(
+        if (shouldShowProgress) TvOverlayAction.SEEK else TvOverlayAction.BACK
+    )
+    val headerDownRequester = overlayActionRequesters.getValue(
+        if (shouldShowProgress) TvOverlayAction.SEEK else TvOverlayAction.PLAY_PAUSE
+    )
+    val firstUtilityRequester = utilityActions.firstOrNull()
+        ?.let(overlayActionRequesters::getValue)
+    val previousEnabled = if (isLivePlayback) hasPreviousChannel else playerState.isSeekable
+    val nextEnabled = if (isLivePlayback) hasNextChannel else playerState.isSeekable
+    val utilityListState = rememberLazyListState()
+    var focusedUtilityAction by remember { mutableStateOf<TvOverlayAction?>(null) }
+
+    LaunchedEffect(focusedUtilityAction, utilityActions) {
+        val focusedIndex = utilityActions.indexOf(focusedUtilityAction)
+        if (focusedIndex in utilityActions.indices) {
+            utilityListState.animateScrollToItem(focusedIndex)
         }
     }
-
-
 
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .focusGroup()
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
@@ -1584,13 +1880,17 @@ private fun TvPlaybackOverlay(
                 ) {
                     TvActionChip(
                         icon = Icons.AutoMirrored.Filled.ArrowBack,
-                        label = stringResource(R.string.cancel),
+                        label = stringResource(R.string.player_exit),
                         focusRequester = overlayActionRequesters.getValue(TvOverlayAction.BACK),
+                        downFocusRequester = headerDownRequester,
+                        trapDirectionalFocus = true,
                         onFocused = { onActionFocused(TvOverlayAction.BACK) },
                         onClick = onBack
                     )
                     Spacer(modifier = Modifier.width(18.dp))
-                    Column(modifier = Modifier.widthIn(max = 900.dp)) {
+                    TvContentBadge(playbackKind)
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Column(modifier = Modifier.widthIn(max = 760.dp)) {
                         Text(
                             text = title,
                             style = MaterialTheme.typography.displaySmall,
@@ -1615,6 +1915,14 @@ private fun TvPlaybackOverlay(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    sleepTimerRemainingMs?.let { remainingMs ->
+                        TvStatusBadge(
+                            label = stringResource(
+                                R.string.player_sleep_timer_badge,
+                                StringUtils.formatDuration(remainingMs)
+                            )
+                        )
+                    }
                     if (playerState.currentVideoResolution.isNotBlank()) {
                         TvStatusBadge(label = playerState.currentVideoResolution)
                     }
@@ -1636,151 +1944,150 @@ private fun TvPlaybackOverlay(
 
             Spacer(modifier = Modifier.weight(1f))
 
-            Column(
+            Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding(),
-                verticalArrangement = Arrangement.spacedBy(22.dp)
+                shape = RoundedCornerShape(28.dp),
+                color = Color.Black.copy(alpha = 0.72f),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                tonalElevation = 8.dp
             ) {
-                if (isLivePlayback && currentEpgProgram != null) {
-                    TvEpgStrip(
-                        currentProgram = currentEpgProgram,
-                        nextProgram = nextEpgProgram
-                    )
-                }
-
-                if (shouldShowProgress) {
-                    TvSeekBar(
-                        currentPosition = playerState.currentPosition,
-                        duration = playerState.duration,
-                        backwardStepMs = seekBackwardMs,
-                        forwardStepMs = seekForwardMs,
-                        focusRequester = overlayActionRequesters.getValue(TvOverlayAction.SEEK),
-                        downFocusRequester = overlayActionRequesters.getValue(TvOverlayAction.PLAY_PAUSE),
-                        onSeekTo = onSeekTo,
-                        onFocused = { onActionFocused(TvOverlayAction.SEEK) }
-                    )
-                }
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(18.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Column(
+                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp)
                 ) {
-                    TvActionButton(
-                        icon = if (isLivePlayback) Icons.Filled.SkipPrevious else Icons.Filled.Replay10,
-                        label = if (isLivePlayback) {
-                            stringResource(R.string.previous_channel)
-                        } else {
-                            "${tvSeekStepSeconds(seekBackwardMs)}s"
-                        },
-                        enabled = if (isLivePlayback) hasPreviousChannel else playerState.isSeekable,
-                        focusRequester = overlayActionRequesters.getValue(TvOverlayAction.MAIN_PREVIOUS),
-                        upFocusRequester = overlayActionRequesters
-                            .getValue(TvOverlayAction.SEEK)
-                            .takeIf { shouldShowProgress },
-                        onFocused = { onActionFocused(TvOverlayAction.MAIN_PREVIOUS) },
-                        onClick = onPrevious
-                    )
-                    TvActionButton(
-                        icon = if (playerState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        label = if (playerState.isPlaying) stringResource(R.string.action_pause) else stringResource(R.string.action_play),
-                        enabled = true,
-                        primary = true,
-                        focusRequester = overlayActionRequesters.getValue(TvOverlayAction.PLAY_PAUSE),
-                        upFocusRequester = overlayActionRequesters
-                            .getValue(TvOverlayAction.SEEK)
-                            .takeIf { shouldShowProgress },
-                        onFocused = { onActionFocused(TvOverlayAction.PLAY_PAUSE) },
-                        onClick = onPlayPause
-                    )
-                    TvActionButton(
-                        icon = if (isLivePlayback) Icons.Filled.SkipNext else Icons.Filled.Forward10,
-                        label = if (isLivePlayback) {
-                            stringResource(R.string.next_channel)
-                        } else {
-                            "${tvSeekStepSeconds(seekForwardMs)}s"
-                        },
-                        enabled = if (isLivePlayback) hasNextChannel else playerState.isSeekable,
-                        focusRequester = overlayActionRequesters.getValue(TvOverlayAction.MAIN_NEXT),
-                        upFocusRequester = overlayActionRequesters
-                            .getValue(TvOverlayAction.SEEK)
-                            .takeIf { shouldShowProgress },
-                        onFocused = { onActionFocused(TvOverlayAction.MAIN_NEXT) },
-                        onClick = onNext
-                    )
-                }
+                    if (isLivePlayback && currentEpgProgram != null) {
+                        TvEpgStrip(currentProgram = currentEpgProgram, nextProgram = nextEpgProgram)
+                    }
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    utilityActions.forEachIndexed { index, action ->
-                        when (action) {
-                            TvOverlayAction.CHANNELS -> TvActionChip(
-                                icon = Icons.AutoMirrored.Filled.List,
-                                label = stringResource(R.string.channel_list),
+                    if (shouldShowProgress) {
+                        TvSeekBar(
+                            currentPosition = playerState.currentPosition,
+                            duration = playerState.duration,
+                            bufferedPosition = playerState.bufferedPosition,
+                            backwardStepMs = seekBackwardMs,
+                            forwardStepMs = seekForwardMs,
+                            focusRequester = overlayActionRequesters.getValue(TvOverlayAction.SEEK),
+                            upFocusRequester = overlayActionRequesters.getValue(TvOverlayAction.BACK),
+                            downFocusRequester = overlayActionRequesters.getValue(TvOverlayAction.PLAY_PAUSE),
+                            onSeekTo = onSeekTo,
+                            onFocused = { onActionFocused(TvOverlayAction.SEEK) }
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.focusGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TvActionButton(
+                            icon = if (isLivePlayback) Icons.Filled.SkipPrevious else Icons.Filled.Replay10,
+                            label = if (isLivePlayback) stringResource(R.string.previous_channel) else
+                                stringResource(R.string.seek_backward_short, tvSeekStepSeconds(seekBackwardMs)),
+                            enabled = previousEnabled,
+                            focusRequester = overlayActionRequesters.getValue(TvOverlayAction.MAIN_PREVIOUS),
+                            leftFocusRequester = FocusRequester.Cancel,
+                            rightFocusRequester = overlayActionRequesters.getValue(TvOverlayAction.PLAY_PAUSE),
+                            upFocusRequester = primaryUpRequester,
+                            downFocusRequester = firstUtilityRequester,
+                            onFocused = { onActionFocused(TvOverlayAction.MAIN_PREVIOUS) },
+                            onClick = onPrevious
+                        )
+                        TvActionButton(
+                            icon = if (playerState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            label = if (playerState.isPlaying) stringResource(R.string.action_pause) else
+                                stringResource(R.string.action_play),
+                            enabled = true,
+                            primary = true,
+                            focusRequester = overlayActionRequesters.getValue(TvOverlayAction.PLAY_PAUSE),
+                            leftFocusRequester = overlayActionRequesters
+                                .getValue(TvOverlayAction.MAIN_PREVIOUS)
+                                .takeIf { previousEnabled } ?: FocusRequester.Cancel,
+                            rightFocusRequester = overlayActionRequesters
+                                .getValue(TvOverlayAction.MAIN_NEXT)
+                                .takeIf { nextEnabled } ?: FocusRequester.Cancel,
+                            upFocusRequester = primaryUpRequester,
+                            downFocusRequester = firstUtilityRequester,
+                            onFocused = { onActionFocused(TvOverlayAction.PLAY_PAUSE) },
+                            onClick = onPlayPause
+                        )
+                        TvActionButton(
+                            icon = if (isLivePlayback) Icons.Filled.SkipNext else Icons.Filled.Forward10,
+                            label = if (isLivePlayback) stringResource(R.string.next_channel) else
+                                stringResource(R.string.seek_forward_short, tvSeekStepSeconds(seekForwardMs)),
+                            enabled = nextEnabled,
+                            focusRequester = overlayActionRequesters.getValue(TvOverlayAction.MAIN_NEXT),
+                            leftFocusRequester = overlayActionRequesters.getValue(TvOverlayAction.PLAY_PAUSE),
+                            rightFocusRequester = FocusRequester.Cancel,
+                            upFocusRequester = primaryUpRequester,
+                            downFocusRequester = firstUtilityRequester,
+                            onFocused = { onActionFocused(TvOverlayAction.MAIN_NEXT) },
+                            onClick = onNext
+                        )
+                    }
+
+                    LazyRow(
+                        state = utilityListState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp)
+                    ) {
+                        itemsIndexed(
+                            items = utilityActions,
+                            key = { _, action -> action.name }
+                        ) { index, action ->
+                            val icon = when (action) {
+                                TvOverlayAction.CHANNELS -> Icons.AutoMirrored.Filled.List
+                                TvOverlayAction.EPG -> Icons.Filled.Info
+                                TvOverlayAction.PREVIOUS_EPISODE -> Icons.Filled.SkipPrevious
+                                TvOverlayAction.NEXT_EPISODE -> Icons.Filled.SkipNext
+                                TvOverlayAction.AUDIO -> Icons.Filled.Audiotrack
+                                TvOverlayAction.SUBTITLE -> Icons.Filled.Subtitles
+                                TvOverlayAction.SCREEN_MODE -> Icons.Filled.AspectRatio
+                                else -> Icons.Filled.Settings
+                            }
+                            val label = when (action) {
+                                TvOverlayAction.CHANNELS -> stringResource(R.string.channel_list)
+                                TvOverlayAction.EPG -> stringResource(R.string.epg)
+                                TvOverlayAction.PREVIOUS_EPISODE -> stringResource(R.string.previous_episode)
+                                TvOverlayAction.NEXT_EPISODE -> stringResource(R.string.next_episode)
+                                TvOverlayAction.AUDIO -> stringResource(R.string.setting_audio_track)
+                                TvOverlayAction.SUBTITLE -> stringResource(R.string.setting_subtitles)
+                                TvOverlayAction.SCREEN_MODE -> stringResource(R.string.setting_display_mode)
+                                else -> stringResource(R.string.nav_settings)
+                            }
+                            val clickAction = when (action) {
+                                TvOverlayAction.CHANNELS -> onOpenChannels
+                                TvOverlayAction.EPG -> onOpenEpg
+                                TvOverlayAction.PREVIOUS_EPISODE -> onPreviousEpisode
+                                TvOverlayAction.NEXT_EPISODE -> onNextEpisode
+                                TvOverlayAction.AUDIO -> onOpenAudio
+                                TvOverlayAction.SUBTITLE -> onOpenSubtitle
+                                TvOverlayAction.SCREEN_MODE -> onOpenScreenMode
+                                else -> onOpenSettings
+                            }
+                            TvActionChip(
+                                icon = icon,
+                                label = label,
                                 focusRequester = overlayActionRequesters.getValue(action),
-                                onFocused = { onActionFocused(action) },
-                                onClick = onOpenChannels
+                                // Interior neighbors are intentionally left to LazyRow's
+                                // beyond-bounds focus search so an off-screen item is composed and
+                                // scrolled into view before focus moves. Only viewport edges trap.
+                                leftFocusRequester = FocusRequester.Cancel.takeIf { index == 0 },
+                                rightFocusRequester = FocusRequester.Cancel.takeIf {
+                                    index == utilityActions.lastIndex
+                                },
+                                upFocusRequester = overlayActionRequesters.getValue(TvOverlayAction.PLAY_PAUSE),
+                                downFocusRequester = FocusRequester.Cancel,
+                                onFocused = {
+                                    focusedUtilityAction = action
+                                    onActionFocused(action)
+                                },
+                                onClick = clickAction
                             )
-
-                            TvOverlayAction.EPG -> TvActionChip(
-                                icon = Icons.Filled.Info,
-                                label = stringResource(R.string.epg),
-                                focusRequester = overlayActionRequesters.getValue(action),
-                                onFocused = { onActionFocused(action) },
-                                onClick = onOpenEpg
-                            )
-
-                            TvOverlayAction.PREVIOUS_EPISODE -> TvActionChip(
-                                icon = Icons.Filled.SkipPrevious,
-                                label = stringResource(R.string.previous_episode),
-                                focusRequester = overlayActionRequesters.getValue(action),
-                                onFocused = { onActionFocused(action) },
-                                onClick = onPreviousEpisode
-                            )
-
-                            TvOverlayAction.NEXT_EPISODE -> TvActionChip(
-                                icon = Icons.Filled.SkipNext,
-                                label = stringResource(R.string.next_episode),
-                                focusRequester = overlayActionRequesters.getValue(action),
-                                onFocused = { onActionFocused(action) },
-                                onClick = onNextEpisode
-                            )
-
-                            TvOverlayAction.AUDIO -> TvActionChip(
-                                icon = Icons.Filled.Audiotrack,
-                                label = stringResource(R.string.setting_audio_track),
-                                focusRequester = overlayActionRequesters.getValue(action),
-                                onFocused = { onActionFocused(action) },
-                                onClick = onOpenAudio
-                            )
-
-                            TvOverlayAction.SUBTITLE -> TvActionChip(
-                                icon = Icons.Filled.Subtitles,
-                                label = stringResource(R.string.setting_subtitles),
-                                focusRequester = overlayActionRequesters.getValue(action),
-                                onFocused = { onActionFocused(action) },
-                                onClick = onOpenSubtitle
-                            )
-
-                            TvOverlayAction.SCREEN_MODE -> TvActionChip(
-                                icon = Icons.Filled.AspectRatio,
-                                label = stringResource(R.string.setting_display_mode),
-                                focusRequester = overlayActionRequesters.getValue(action),
-                                onFocused = { onActionFocused(action) },
-                                onClick = onOpenScreenMode
-                            )
-
-                            TvOverlayAction.SETTINGS -> TvActionChip(
-                                icon = Icons.Filled.Settings,
-                                label = stringResource(R.string.nav_settings),
-                                focusRequester = overlayActionRequesters.getValue(action),
-                                onFocused = { onActionFocused(action) },
-                                onClick = onOpenSettings
-                            )
-
-                            else -> Unit
                         }
                     }
                 }
@@ -1822,7 +2129,7 @@ private fun TvEpgStrip(
                     color = ImaxColors.Primary.copy(alpha = 0.9f)
                 ) {
                     Text(
-                        text = "CANLI",
+                        text = stringResource(R.string.guide_now),
                         style = MaterialTheme.typography.labelMedium,
                         color = Color.White,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -1857,7 +2164,7 @@ private fun TvEpgStrip(
 
             nextProgram?.let { next ->
                 Text(
-                    text = "Sonraki: ${next.title}",
+                    text = stringResource(R.string.player_next_program, next.title),
                     style = MaterialTheme.typography.bodyMedium,
                     color = ImaxColors.TextSecondary,
                     maxLines = 1,
@@ -1872,8 +2179,12 @@ private fun TvEpgStrip(
 private fun TvPlayerPanelHost(
     modifier: Modifier,
     activePanel: TvPlayerPanel,
+    playbackKind: TvPlaybackKind,
+    hasParentPanel: Boolean,
+    preferredSettingsKey: String?,
     playerState: PlayerState,
     diagnostics: PlaybackDiagnostics,
+    supportsQualitySelection: Boolean,
     channels: List<Channel>,
     channelGroups: List<String>,
     selectedChannelGroup: String?,
@@ -1881,7 +2192,10 @@ private fun TvPlayerPanelHost(
     epgPrograms: Map<Long, com.imax.player.data.parser.EpgProgram>,
     currentChannelTitle: String,
     currentChannelEpgPrograms: List<com.imax.player.data.parser.EpgProgram>,
-    isChannelSwitching: Boolean,
+    sleepTimerActive: Boolean,
+    sleepTimerSelectedMinutes: Int,
+    sleepTimerRemainingMs: Long,
+    sleepTimerOptions: List<Int>,
     onDismiss: () -> Unit,
     onSelectChannel: (Channel) -> Unit,
     onSelectChannelGroup: (String?) -> Unit,
@@ -1890,16 +2204,30 @@ private fun TvPlayerPanelHost(
     onDisableSubtitles: () -> Unit,
     onSelectAspectRatio: (AspectRatioMode) -> Unit,
     onSelectSpeed: (Float) -> Unit,
+    onSelectQualityMode: (VideoQualityMode) -> Unit,
+    onSelectVideoTrack: (Int) -> Unit,
+    onSelectSleepTimer: (Int?) -> Unit,
+    onOpenScreenModePanel: () -> Unit,
+    onOpenQualityPanel: () -> Unit,
     onOpenAudioPanel: () -> Unit,
     onOpenSubtitlePanel: () -> Unit,
     onOpenSpeedPanel: () -> Unit,
+    onOpenSleepTimerPanel: () -> Unit,
     onOpenStreamInfoPanel: () -> Unit,
     onRetry: () -> Unit,
     onCopyDiagnostics: () -> Unit
 ) {
+    val panelDismissLabel = stringResource(
+        if (hasParentPanel || activePanel == TvPlayerPanel.CATEGORIES) {
+            R.string.player_back
+        } else {
+            R.string.player_close
+        }
+    )
     Box(
         modifier = modifier
-            .background(Color.Black.copy(alpha = 0.44f)),
+            .background(Color.Black.copy(alpha = 0.44f))
+            .focusGroup(),
         contentAlignment = when (activePanel) {
             TvPlayerPanel.CHANNELS,
             TvPlayerPanel.CATEGORIES -> Alignment.CenterStart
@@ -1917,19 +2245,22 @@ private fun TvPlayerPanelHost(
                 TvOptionPanel(
                     title = panelTitle,
                     onDismiss = onDismiss,
+                    dismissLabel = panelDismissLabel,
                     edgeToEdge = true,
                     panelSide = TvPanelSide.START,
                     width = 420.dp,
                     items = channels.map { channel ->
                         val epgProgram = epgPrograms[channel.id]
+                        val isCurrentChannel = channel.id == currentChannelId
                         TvPanelOption(
                             key = "channel:${channel.id}",
                             title = channel.name,
                             subtitle = tvChannelPanelSubtitle(epgProgram),
                             progressFraction = epgProgram?.progressFraction,
-                            selected = channel.id == currentChannelId,
-                            enabled = channel.id != currentChannelId,
-                            onClick = { onSelectChannel(channel) }
+                            selected = isCurrentChannel,
+                            onClick = {
+                                if (isCurrentChannel) onDismiss() else onSelectChannel(channel)
+                            }
                         )
                     }
                 )
@@ -1960,6 +2291,7 @@ private fun TvPlayerPanelHost(
                 TvOptionPanel(
                     title = stringResource(R.string.categories),
                     onDismiss = onDismiss,
+                    dismissLabel = panelDismissLabel,
                     edgeToEdge = true,
                     panelSide = TvPanelSide.START,
                     width = 380.dp,
@@ -1983,6 +2315,7 @@ private fun TvPlayerPanelHost(
                 TvOptionPanel(
                     title = "${stringResource(R.string.epg)} • $currentChannelTitle",
                     onDismiss = onDismiss,
+                    dismissLabel = panelDismissLabel,
                     edgeToEdge = true,
                     panelSide = TvPanelSide.END,
                     width = 520.dp,
@@ -1992,7 +2325,7 @@ private fun TvPlayerPanelHost(
                             TvPanelOption(
                                 key = "epg:${program.startTime}:${program.endTime}:${program.title}",
                                 title = if (isCurrent) {
-                                    "Şu an • ${program.title}"
+                                    stringResource(R.string.player_now_program, program.title)
                                 } else {
                                     program.title
                                 },
@@ -2040,6 +2373,7 @@ private fun TvPlayerPanelHost(
                 TvOptionPanel(
                     title = stringResource(R.string.setting_audio_track),
                     onDismiss = onDismiss,
+                    dismissLabel = panelDismissLabel,
                     items = options
                 )
             }
@@ -2070,6 +2404,7 @@ private fun TvPlayerPanelHost(
                 TvOptionPanel(
                     title = stringResource(R.string.setting_subtitles),
                     onDismiss = onDismiss,
+                    dismissLabel = panelDismissLabel,
                     items = options
                 )
             }
@@ -2078,10 +2413,11 @@ private fun TvPlayerPanelHost(
                 TvOptionPanel(
                     title = stringResource(R.string.setting_display_mode),
                     onDismiss = onDismiss,
+                    dismissLabel = panelDismissLabel,
                     items = AspectRatioMode.entries.map { mode ->
                         TvPanelOption(
                             key = "aspect-ratio:${mode.name}",
-                            title = mode.label,
+                            title = tvAspectRatioLabel(mode),
                             selected = playerState.aspectRatioMode == mode,
                             onClick = { onSelectAspectRatio(mode) }
                         )
@@ -2089,10 +2425,49 @@ private fun TvPlayerPanelHost(
                 )
             }
 
+            TvPlayerPanel.QUALITY -> {
+                val qualityItems = buildList {
+                    addAll(
+                        VideoQualityMode.entries.map { mode ->
+                            TvPanelOption(
+                                key = "quality-mode:${mode.name}",
+                                title = tvQualityModeLabel(mode),
+                                subtitle = stringResource(R.string.player_quality_policy),
+                                selected = playerState.videoQualityMode == mode,
+                                enabled = supportsQualitySelection,
+                                onClick = { onSelectQualityMode(mode) }
+                            )
+                        }
+                    )
+                    addAll(
+                        playerState.availableQualities
+                            .filter { it.index >= 0 }
+                            .map { quality ->
+                                TvPanelOption(
+                                    key = "quality-track:${quality.index}",
+                                    title = quality.label,
+                                    subtitle = quality.bitrate.takeIf { it > 0 }
+                                        ?.let { bitrate -> "${bitrate / 1_000} kbps" },
+                                    selected = quality.isSelected,
+                                    enabled = supportsQualitySelection,
+                                    onClick = { onSelectVideoTrack(quality.index) }
+                                )
+                            }
+                    )
+                }
+                TvOptionPanel(
+                    title = stringResource(R.string.setting_video_quality),
+                    onDismiss = onDismiss,
+                    dismissLabel = panelDismissLabel,
+                    items = qualityItems
+                )
+            }
+
             TvPlayerPanel.SPEED -> {
                 TvOptionPanel(
                     title = stringResource(R.string.setting_playback_speed),
                     onDismiss = onDismiss,
+                    dismissLabel = panelDismissLabel,
                     items = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).map { speed ->
                         TvPanelOption(
                             key = "speed:$speed",
@@ -2104,69 +2479,168 @@ private fun TvPlayerPanelHost(
                 )
             }
 
+            TvPlayerPanel.SLEEP_TIMER -> {
+                TvOptionPanel(
+                    title = stringResource(R.string.player_sleep_timer),
+                    onDismiss = onDismiss,
+                    dismissLabel = panelDismissLabel,
+                    items = buildList {
+                        add(
+                            TvPanelOption(
+                                key = "sleep-timer:off",
+                                title = stringResource(R.string.language_off),
+                                selected = !sleepTimerActive,
+                                onClick = { onSelectSleepTimer(null) }
+                            )
+                        )
+                        addAll(
+                            sleepTimerOptions.map { minutes ->
+                                TvPanelOption(
+                                    key = "sleep-timer:$minutes",
+                                    title = stringResource(R.string.player_minutes, minutes),
+                                    subtitle = if (
+                                        sleepTimerActive && sleepTimerSelectedMinutes == minutes
+                                    ) {
+                                        stringResource(
+                                            R.string.player_sleep_timer_remaining,
+                                            StringUtils.formatDuration(sleepTimerRemainingMs)
+                                        )
+                                    } else {
+                                        null
+                                    },
+                                    selected = sleepTimerActive && sleepTimerSelectedMinutes == minutes,
+                                    onClick = { onSelectSleepTimer(minutes) }
+                                )
+                            }
+                        )
+                    }
+                )
+            }
+
             TvPlayerPanel.SETTINGS -> {
                 TvOptionPanel(
                     title = stringResource(R.string.nav_settings),
                     onDismiss = onDismiss,
-                    items = listOf(
-                        TvPanelOption(
-                            key = "settings:aspect-ratio",
-                            title = stringResource(R.string.setting_display_mode),
-                            subtitle = playerState.aspectRatioMode.label,
-                            onClick = { onSelectAspectRatio(nextAspectRatioMode(playerState.aspectRatioMode)) }
-                        ),
-                        TvPanelOption(
-                            key = "settings:speed",
-                            title = stringResource(R.string.setting_playback_speed),
-                            subtitle = "${playerState.playbackSpeed}x",
-                            onClick = onOpenSpeedPanel
-                        ),
-                        TvPanelOption(
-                            key = "settings:audio",
-                            title = stringResource(R.string.setting_audio_track),
-                            subtitle = playerState.audioTracks.firstOrNull { it.isSelected }?.name ?: "—",
-                            enabled = playerState.audioTracks.isNotEmpty(),
-                            onClick = onOpenAudioPanel
-                        ),
-                        TvPanelOption(
-                            key = "settings:subtitle",
-                            title = stringResource(R.string.setting_subtitles),
-                            subtitle = playerState.subtitleTracks.firstOrNull { it.isSelected }?.name
-                                ?: stringResource(R.string.language_off),
-                            onClick = onOpenSubtitlePanel
-                        ),
-                        TvPanelOption(
-                            key = "settings:stream-info",
-                            title = stringResource(R.string.setting_stream_info),
-                            subtitle = playerState.currentVideoResolution.ifBlank { "—" },
-                            onClick = onOpenStreamInfoPanel
-                        ),
-                        TvPanelOption(
-                            key = "settings:retry",
-                            title = stringResource(R.string.retry),
-                            onClick = onRetry
+                    dismissLabel = panelDismissLabel,
+                    preferredFocusKey = preferredSettingsKey,
+                    items = buildList {
+                        add(
+                            TvPanelOption(
+                                key = "settings:aspect-ratio",
+                                title = stringResource(R.string.setting_display_mode),
+                                subtitle = tvAspectRatioLabel(playerState.aspectRatioMode),
+                                onClick = onOpenScreenModePanel
+                            )
                         )
-                    )
+                        add(
+                            TvPanelOption(
+                                key = "settings:quality",
+                                title = stringResource(R.string.setting_video_quality),
+                                subtitle = if (supportsQualitySelection) {
+                                    tvQualityModeLabel(playerState.videoQualityMode)
+                                } else {
+                                    stringResource(R.string.player_not_available)
+                                },
+                                enabled = supportsQualitySelection,
+                                onClick = onOpenQualityPanel
+                            )
+                        )
+                        if (playbackKind != TvPlaybackKind.LIVE) {
+                            add(
+                                TvPanelOption(
+                                    key = "settings:speed",
+                                    title = stringResource(R.string.setting_playback_speed),
+                                    subtitle = "${playerState.playbackSpeed}x",
+                                    onClick = onOpenSpeedPanel
+                                )
+                            )
+                        }
+                        add(
+                            TvPanelOption(
+                                key = "settings:audio",
+                                title = stringResource(R.string.setting_audio_track),
+                                subtitle = playerState.audioTracks.firstOrNull { it.isSelected }?.name
+                                    ?: stringResource(R.string.player_not_available),
+                                enabled = playerState.audioTracks.isNotEmpty(),
+                                onClick = onOpenAudioPanel
+                            )
+                        )
+                        add(
+                            TvPanelOption(
+                                key = "settings:subtitle",
+                                title = stringResource(R.string.setting_subtitles),
+                                subtitle = playerState.subtitleTracks.firstOrNull { it.isSelected }?.name
+                                    ?: stringResource(R.string.language_off),
+                                onClick = onOpenSubtitlePanel
+                            )
+                        )
+                        add(
+                            TvPanelOption(
+                                key = "settings:sleep-timer",
+                                title = stringResource(R.string.player_sleep_timer),
+                                subtitle = if (sleepTimerActive) {
+                                    stringResource(
+                                        R.string.player_sleep_timer_remaining,
+                                        StringUtils.formatDuration(sleepTimerRemainingMs)
+                                    )
+                                } else {
+                                    stringResource(R.string.language_off)
+                                },
+                                onClick = onOpenSleepTimerPanel
+                            )
+                        )
+                        add(
+                            TvPanelOption(
+                                key = "settings:stream-info",
+                                title = stringResource(R.string.setting_stream_info),
+                                subtitle = playerState.currentVideoResolution.ifBlank { "—" },
+                                onClick = onOpenStreamInfoPanel
+                            )
+                        )
+                        add(
+                            TvPanelOption(
+                                key = "settings:retry",
+                                title = stringResource(R.string.retry),
+                                subtitle = stringResource(R.string.player_retry_description),
+                                onClick = onRetry
+                            )
+                        )
+                    }
                 )
             }
 
             TvPlayerPanel.STREAM_INFO -> {
                 TvInfoPanel(
                     title = stringResource(R.string.setting_stream_info),
+                    closeLabel = panelDismissLabel,
                     rows = listOf(
-                        "Engine" to diagnostics.engineName,
-                        "Playback" to playerState.playbackState.name,
-                        "Confirmed" to if (playerState.isPlaybackConfirmed) "Yes" else "No",
-                        "Resolution" to playerState.currentVideoResolution.ifBlank { "—" },
-                        "Bitrate" to playerState.currentVideoBitrate.ifBlank { "—" },
-                        "Codec" to playerState.currentVideoCodec.ifBlank { "—" },
-                        "FPS" to playerState.currentVideoFps.ifBlank { "—" },
-                        "Buffer" to "${(playerState.bufferedPosition - playerState.currentPosition).coerceAtLeast(0L)} ms",
-                        "Source" to "${diagnostics.streamProtocol}:${diagnostics.streamHost}",
-                        "Recovery" to when {
-                            diagnostics.recovery.isRecovering -> "In progress"
-                            diagnostics.recovery.automaticFallbackUsed -> "VLC fallback used"
-                            else -> "Not used"
+                        stringResource(R.string.player_info_engine) to diagnostics.engineName,
+                        stringResource(R.string.player_info_playback) to
+                            tvPlaybackStateLabel(playerState.playbackState),
+                        stringResource(R.string.player_info_confirmed) to stringResource(
+                            if (playerState.isPlaybackConfirmed) R.string.yes else R.string.no
+                        ),
+                        stringResource(R.string.player_info_resolution) to
+                            playerState.currentVideoResolution.ifBlank { "—" },
+                        stringResource(R.string.player_info_bitrate) to
+                            playerState.currentVideoBitrate.ifBlank { "—" },
+                        stringResource(R.string.player_info_codec) to
+                            playerState.currentVideoCodec.ifBlank { "—" },
+                        stringResource(R.string.player_info_fps) to
+                            playerState.currentVideoFps.ifBlank { "—" },
+                        stringResource(R.string.player_info_buffer) to stringResource(
+                            R.string.player_seconds_value,
+                            (playerState.bufferedPosition - playerState.currentPosition)
+                                .coerceAtLeast(0L) / 1_000f
+                        ),
+                        stringResource(R.string.player_info_source) to
+                            "${diagnostics.streamProtocol}:${diagnostics.streamHost}",
+                        stringResource(R.string.player_info_recovery) to when {
+                            diagnostics.recovery.isRecovering ->
+                                stringResource(R.string.player_recovery_in_progress)
+                            diagnostics.recovery.automaticFallbackUsed ->
+                                stringResource(R.string.player_recovery_vlc_used)
+                            else -> stringResource(R.string.player_recovery_not_used)
                         }
                     ),
                     onCopy = onCopyDiagnostics,
@@ -2182,6 +2656,8 @@ private fun TvOptionPanel(
     title: String,
     items: List<TvPanelOption>,
     onDismiss: () -> Unit,
+    dismissLabel: String,
+    preferredFocusKey: String? = null,
     modifier: Modifier = Modifier,
     edgeToEdge: Boolean = false,
     panelSide: TvPanelSide = TvPanelSide.END,
@@ -2194,30 +2670,44 @@ private fun TvOptionPanel(
     }
     val closeRequester = remember { FocusRequester() }
     val listState = rememberLazyListState()
-    val initialFocusIndex = tvInitialPlayerPanelFocusIndex(
+    val preferredFocusIndex = items.indexOfFirst { item ->
+        item.enabled && item.key == preferredFocusKey
+    }.takeIf { it >= 0 }
+    val initialFocusIndex = preferredFocusIndex ?: tvInitialPlayerPanelFocusIndex(
         selected = items.map(TvPanelOption::selected),
         enabled = items.map(TvPanelOption::enabled)
     )
     val firstEnabledIndex = items.indexOfFirst { it.enabled }.takeIf { it >= 0 }
     val lastEnabledIndex = items.indexOfLast { it.enabled }.takeIf { it >= 0 }
+    val closeFocusKey = "__panel_close__"
 
-    var visualFocusIndex by remember(title, optionKeys) {
+    var visualFocusIndex by remember(title) {
         mutableStateOf(initialFocusIndex)
     }
+    var focusedOptionKey by remember(title) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(optionKeys, initialFocusIndex) {
-        visualFocusIndex = initialFocusIndex
-
-        if (initialFocusIndex != null) {
+        val preservedIndex = focusedOptionKey?.let(optionKeys::indexOf)?.takeIf { it >= 0 }
+        when {
+            focusedOptionKey == closeFocusKey -> visualFocusIndex = null
+            preservedIndex != null && items.getOrNull(preservedIndex)?.enabled == true -> {
+                visualFocusIndex = preservedIndex
+            }
+            initialFocusIndex != null -> {
+                focusedOptionKey = null
             // The selected item can be outside the composed LazyColumn viewport. Scroll first,
             // then wait for a frame so requestFocus never targets an unattached requester.
-            listState.scrollToItem(initialFocusIndex)
-            optionRequesters
-                .getValue(optionKeys[initialFocusIndex])
-                .requestFocusWhenReady("player option panel $title")
-        } else {
-            // Empty and fully disabled panels still need an obvious, safe focus target.
-            closeRequester.requestFocusWhenReady("player option panel close $title")
+                listState.scrollToItem(initialFocusIndex)
+                val focused = optionRequesters
+                    .getValue(optionKeys[initialFocusIndex])
+                    .requestFocusWhenReady("player option panel $title")
+                visualFocusIndex = initialFocusIndex.takeIf { focused }
+            }
+            else -> {
+                // Empty and fully disabled panels still need an obvious, safe focus target.
+                visualFocusIndex = null
+                closeRequester.requestFocusWhenReady("player option panel close $title")
+            }
         }
     }
 
@@ -2262,13 +2752,16 @@ private fun TvOptionPanel(
                 )
                 TvActionChip(
                     icon = Icons.AutoMirrored.Filled.ArrowBack,
-                    label = stringResource(R.string.cancel),
+                    label = dismissLabel,
                     focusRequester = closeRequester,
                     downFocusRequester = firstEnabledIndex?.let { index ->
-                        optionRequesters.getValue(optionKeys[index])
+                        optionRequesters.getValue(optionKeys[initialFocusIndex ?: index])
                     },
                     trapDirectionalFocus = true,
-                    onFocused = { visualFocusIndex = null },
+                    onFocused = {
+                        visualFocusIndex = null
+                        if (firstEnabledIndex != null) focusedOptionKey = closeFocusKey
+                    },
                     onClick = onDismiss
                 )
             }
@@ -2309,6 +2802,7 @@ private fun TvOptionPanel(
                             closeRequester = closeRequester,
                             onFocused = {
                                 visualFocusIndex = index
+                                focusedOptionKey = optionKeys[index]
                             }
                         )
                     }
@@ -2319,13 +2813,16 @@ private fun TvOptionPanel(
 }
 
 @Composable
+@OptIn(ExperimentalComposeUiApi::class)
 private fun TvInfoPanel(
     title: String,
+    closeLabel: String,
     rows: List<Pair<String, String>>,
     onCopy: () -> Unit,
     onClose: () -> Unit
 ) {
     val closeRequester = remember { FocusRequester() }
+    val copyRequester = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
         closeRequester.requestFocusWhenReady("player info panel close action")
@@ -2335,7 +2832,8 @@ private fun TvInfoPanel(
         modifier = Modifier
             .padding(horizontal = 54.dp, vertical = 44.dp)
             .width(460.dp)
-            .fillMaxHeight(0.82f),
+            .fillMaxHeight(0.82f)
+            .focusGroup(),
         shape = RoundedCornerShape(26.dp),
         color = ImaxColors.Surface.copy(alpha = 0.98f),
         tonalElevation = 8.dp,
@@ -2349,26 +2847,43 @@ private fun TvInfoPanel(
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 20.dp)
             )
             HorizontalDivider(color = ImaxColors.DividerColor)
-            Column(
+            Row(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 24.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 16.dp)
+                    .focusGroup(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 TvActionChip(
                     icon = Icons.AutoMirrored.Filled.ArrowBack,
-                    label = stringResource(R.string.cancel),
+                    label = closeLabel,
                     focusRequester = closeRequester,
+                    leftFocusRequester = FocusRequester.Cancel,
+                    rightFocusRequester = copyRequester,
+                    upFocusRequester = FocusRequester.Cancel,
+                    downFocusRequester = FocusRequester.Cancel,
                     onFocused = {},
                     onClick = onClose
                 )
                 TvActionChip(
                     icon = Icons.Filled.ContentCopy,
                     label = stringResource(R.string.copy_playback_diagnostics),
+                    focusRequester = copyRequester,
+                    leftFocusRequester = closeRequester,
+                    rightFocusRequester = FocusRequester.Cancel,
+                    upFocusRequester = FocusRequester.Cancel,
+                    downFocusRequester = FocusRequester.Cancel,
                     onFocused = {},
                     onClick = onCopy
                 )
-                rows.forEach { (label, value) ->
+            }
+            HorizontalDivider(color = ImaxColors.DividerColor)
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                items(rows, key = { it.first }) { (label, value) ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
@@ -2393,19 +2908,23 @@ private fun TvInfoPanel(
 }
 
 @Composable
+@OptIn(ExperimentalComposeUiApi::class)
 private fun TvErrorState(
     message: String,
     onRetry: () -> Unit,
     onExit: () -> Unit
 ) {
     val retryRequester = remember { FocusRequester() }
+    val exitRequester = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
         retryRequester.requestFocusWhenReady("player error retry action")
     }
 
     Box(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .focusGroup(),
         contentAlignment = Alignment.Center
     ) {
         Surface(
@@ -2433,6 +2952,7 @@ private fun TvErrorState(
                     overflow = TextOverflow.Ellipsis
                 )
                 Row(
+                    modifier = Modifier.focusGroup(),
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -2440,12 +2960,21 @@ private fun TvErrorState(
                         icon = Icons.Filled.PlayArrow,
                         label = stringResource(R.string.retry),
                         focusRequester = retryRequester,
+                        leftFocusRequester = FocusRequester.Cancel,
+                        rightFocusRequester = exitRequester,
+                        upFocusRequester = FocusRequester.Cancel,
+                        downFocusRequester = FocusRequester.Cancel,
                         onFocused = {},
                         onClick = onRetry
                     )
                     TvActionChip(
                         icon = Icons.AutoMirrored.Filled.ArrowBack,
-                        label = stringResource(R.string.cancel),
+                        label = stringResource(R.string.player_exit),
+                        focusRequester = exitRequester,
+                        leftFocusRequester = retryRequester,
+                        rightFocusRequester = FocusRequester.Cancel,
+                        upFocusRequester = FocusRequester.Cancel,
+                        downFocusRequester = FocusRequester.Cancel,
                         onFocused = {},
                         onClick = onExit
                     )
@@ -2464,7 +2993,10 @@ private fun TvActionButton(
     focusRequester: FocusRequester,
     onFocused: () -> Unit,
     onClick: () -> Unit,
+    leftFocusRequester: FocusRequester? = null,
+    rightFocusRequester: FocusRequester? = null,
     upFocusRequester: FocusRequester? = null,
+    downFocusRequester: FocusRequester? = null,
     primary: Boolean = false
 ) {
     // Focus belongs to this stable control node; changing Play/Pause text must not erase the
@@ -2493,19 +3025,20 @@ private fun TvActionButton(
     Surface(
         modifier = Modifier
             .alpha(if (enabled) 1f else 0.42f)
+            .zIndex(if (isFocused) 1f else 0f)
             .graphicsLayer {
                 scaleX = focusState.scale
                 scaleY = focusState.scale
                 shadowElevation = focusState.shadowElevation.toPx()
             }
             .focusRequester(focusRequester)
-            .then(
-                if (upFocusRequester != null) {
-                    Modifier.focusProperties { up = upFocusRequester }
-                } else {
-                    Modifier
-                }
-            )
+            .focusProperties {
+                canFocus = enabled
+                leftFocusRequester?.let { left = it }
+                rightFocusRequester?.let { right = it }
+                upFocusRequester?.let { up = it }
+                downFocusRequester?.let { down = it }
+            }
             .onFocusChanged {
                 isFocused = it.isFocused
                 if (it.isFocused) onFocused()
@@ -2550,12 +3083,15 @@ private fun TvActionChip(
     icon: ImageVector,
     label: String,
     focusRequester: FocusRequester? = null,
+    leftFocusRequester: FocusRequester? = null,
+    rightFocusRequester: FocusRequester? = null,
+    upFocusRequester: FocusRequester? = null,
     downFocusRequester: FocusRequester? = null,
     trapDirectionalFocus: Boolean = false,
     onFocused: () -> Unit,
     onClick: () -> Unit
 ) {
-    var isFocused by remember(label) { mutableStateOf(false) }
+    var isFocused by remember { mutableStateOf(false) }
     val focusState = rememberTvFocusVisualState(
         isFocused = isFocused,
         defaultSurface = Color.Black.copy(alpha = 0.34f),
@@ -2579,14 +3115,20 @@ private fun TvActionChip(
         modifier = Modifier
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .then(
-                if (trapDirectionalFocus || downFocusRequester != null) {
+                if (
+                    trapDirectionalFocus || leftFocusRequester != null ||
+                    rightFocusRequester != null || upFocusRequester != null ||
+                    downFocusRequester != null
+                ) {
                     Modifier.focusProperties {
-                        if (trapDirectionalFocus) {
-                            up = FocusRequester.Cancel
-                            left = FocusRequester.Cancel
-                            right = FocusRequester.Cancel
-                        }
-                        down = downFocusRequester ?: FocusRequester.Cancel
+                        if (leftFocusRequester != null) left = leftFocusRequester
+                        else if (trapDirectionalFocus) left = FocusRequester.Cancel
+                        if (rightFocusRequester != null) right = rightFocusRequester
+                        else if (trapDirectionalFocus) right = FocusRequester.Cancel
+                        if (upFocusRequester != null) up = upFocusRequester
+                        else if (trapDirectionalFocus) up = FocusRequester.Cancel
+                        if (downFocusRequester != null) down = downFocusRequester
+                        else if (trapDirectionalFocus) down = FocusRequester.Cancel
                     }
                 } else {
                     Modifier
@@ -2597,6 +3139,7 @@ private fun TvActionChip(
                 scaleY = focusState.scale
                 shadowElevation = focusState.shadowElevation.toPx()
             }
+            .zIndex(if (isFocused) 1f else 0f)
             .onFocusChanged {
                 isFocused = it.isFocused
                 if (it.isFocused) onFocused()
@@ -2673,9 +3216,9 @@ private fun TvPanelOptionRow(
     closeRequester: FocusRequester,
     onFocused: () -> Unit = {}
 ) {
-    var hasRealFocus by remember(title, subtitle, selected, enabled) {
-        mutableStateOf(false)
-    }
+    // The Lazy item key identifies this control. Async track/EPG selection updates must not
+    // erase its visual focus while Compose focus remains on the same node.
+    var hasRealFocus by remember { mutableStateOf(false) }
 
     val isVisuallyFocused = hasRealFocus || visuallyFocused
 
@@ -2794,6 +3337,27 @@ private fun TvPanelOptionRow(
 }
 
 @Composable
+private fun TvContentBadge(playbackKind: TvPlaybackKind) {
+    val label = stringResource(
+        when (playbackKind) {
+            TvPlaybackKind.LIVE -> R.string.player_content_live
+            TvPlaybackKind.MOVIE -> R.string.player_content_movie
+            TvPlaybackKind.SERIES -> R.string.player_content_series
+        }
+    )
+    val accent = when (playbackKind) {
+        TvPlaybackKind.LIVE -> ImaxColors.Error
+        TvPlaybackKind.MOVIE -> ImaxColors.Primary
+        TvPlaybackKind.SERIES -> ImaxColors.Secondary
+    }
+    TvStatusBadge(
+        label = label,
+        background = accent.copy(alpha = 0.2f),
+        contentColor = accent
+    )
+}
+
+@Composable
 private fun TvStatusBadge(
     label: String,
     background: Color = Color.White.copy(alpha = 0.08f),
@@ -2854,26 +3418,47 @@ private fun tvPlaybackSubtitle(
 internal fun TvSeekBar(
     currentPosition: Long,
     duration: Long,
+    bufferedPosition: Long,
     backwardStepMs: Long,
     forwardStepMs: Long,
     focusRequester: FocusRequester,
+    upFocusRequester: FocusRequester,
     downFocusRequester: FocusRequester,
     onSeekTo: (Long) -> Unit,
     onFocused: () -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
     var scrubPosition by remember { mutableStateOf(currentPosition.coerceIn(0L, duration)) }
+    var pendingSeekElapsedMs by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(currentPosition, duration, isFocused) {
         if (!isFocused) {
             scrubPosition = currentPosition.coerceIn(0L, duration)
+            pendingSeekElapsedMs = 0L
         } else {
-            scrubPosition = scrubPosition.coerceIn(0L, duration)
+            val pendingAgeMs = if (pendingSeekElapsedMs > 0L) {
+                SystemClock.elapsedRealtime() - pendingSeekElapsedMs
+            } else {
+                Long.MAX_VALUE
+            }
+            val resolvedPosition = tvResolvedScrubPosition(
+                enginePosition = currentPosition,
+                localPosition = scrubPosition,
+                duration = duration,
+                pendingAgeMs = pendingAgeMs
+            )
+            if (resolvedPosition == currentPosition.coerceIn(0L, duration)) {
+                pendingSeekElapsedMs = 0L
+            }
+            scrubPosition = resolvedPosition
         }
     }
 
     val progress = if (duration > 0L) {
         (scrubPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+    val bufferedProgress = if (duration > 0L) {
+        (bufferedPosition.toFloat() / duration.toFloat()).coerceIn(progress, 1f)
     } else 0f
 
     Column(
@@ -2884,6 +3469,7 @@ internal fun TvSeekBar(
             .focusProperties {
                 left = FocusRequester.Cancel
                 right = FocusRequester.Cancel
+                up = upFocusRequester
                 down = downFocusRequester
             }
             .onFocusChanged {
@@ -2891,6 +3477,7 @@ internal fun TvSeekBar(
                 if (it.isFocused) {
                     onFocused()
                     scrubPosition = currentPosition.coerceIn(0L, duration)
+                    pendingSeekElapsedMs = 0L
                 }
             }
             .onPreviewKeyEvent { event ->
@@ -2904,6 +3491,7 @@ internal fun TvSeekBar(
                             duration = duration,
                             isSeekable = true
                         ) ?: scrubPosition
+                        pendingSeekElapsedMs = SystemClock.elapsedRealtime()
                         onSeekTo(scrubPosition)
                         true
                     }
@@ -2914,6 +3502,7 @@ internal fun TvSeekBar(
                             duration = duration,
                             isSeekable = true
                         ) ?: scrubPosition
+                        pendingSeekElapsedMs = SystemClock.elapsedRealtime()
                         onSeekTo(scrubPosition)
                         true
                     }
@@ -2928,15 +3517,44 @@ internal fun TvSeekBar(
             .padding(vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        LinearProgressIndicator(
-            progress = { progress },
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (isFocused) 10.dp else 6.dp)
-                .clip(RoundedCornerShape(999.dp)),
-            color = if (isFocused) ImaxColors.Primary else Color.White.copy(alpha = 0.85f),
-            trackColor = Color.White.copy(alpha = if (isFocused) 0.28f else 0.18f)
-        )
+                .height(if (isFocused) 16.dp else 10.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            LinearProgressIndicator(
+                progress = { bufferedProgress },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (isFocused) 8.dp else 5.dp)
+                    .clip(RoundedCornerShape(999.dp)),
+                color = Color.White.copy(alpha = 0.3f),
+                trackColor = Color.White.copy(alpha = 0.14f)
+            )
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (isFocused) 8.dp else 5.dp)
+                    .clip(RoundedCornerShape(999.dp)),
+                color = if (isFocused) ImaxColors.Primary else Color.White.copy(alpha = 0.88f),
+                trackColor = Color.Transparent
+            )
+            val thumbSize = if (isFocused) 16.dp else 10.dp
+            Box(
+                modifier = Modifier
+                    .offset(x = (maxWidth - thumbSize) * progress)
+                    .size(thumbSize)
+                    .clip(CircleShape)
+                    .background(if (isFocused) ImaxColors.Primary else Color.White)
+                    .border(
+                        width = if (isFocused) 2.dp else 1.dp,
+                        color = Color.Black.copy(alpha = 0.45f),
+                        shape = CircleShape
+                    )
+            )
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
@@ -2958,7 +3576,11 @@ internal fun TvSeekBar(
                 )
             }
             Text(
-                text = StringUtils.formatDuration(duration),
+                text = stringResource(
+                    R.string.player_duration_remaining,
+                    StringUtils.formatDuration(duration),
+                    StringUtils.formatDuration((duration - scrubPosition).coerceAtLeast(0L))
+                ),
                 style = MaterialTheme.typography.labelLarge,
                 color = Color.White
             )

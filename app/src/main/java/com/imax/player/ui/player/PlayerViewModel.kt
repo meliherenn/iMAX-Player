@@ -103,6 +103,7 @@ class PlayerViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), RetryState())
     val sleepTimerState = sleepTimer.state
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SleepTimerState())
+    val sleepTimerOptions: List<Int> = sleepTimer.availableOptions
     private val _session = MutableStateFlow(PlayerSessionState())
     val session: StateFlow<PlayerSessionState> = _session.asStateFlow()
     private val _liveChannelSwitch = MutableStateFlow(LiveChannelSwitchState())

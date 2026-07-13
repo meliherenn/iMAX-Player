@@ -1,9 +1,124 @@
 package com.imax.player.ui.tv
 
 import com.google.common.truth.Truth.assertThat
+import com.imax.player.core.model.Movie
 import org.junit.Test
 
 class TvPlayerFocusSafetyTest {
+
+    @Test
+    fun `playback kind is case insensitive and session context wins`() {
+        assertThat(resolveTvPlaybackKind("live", hasLiveChannel = false, hasEpisode = false))
+            .isEqualTo(TvPlaybackKind.LIVE)
+        assertThat(resolveTvPlaybackKind("movie", hasLiveChannel = false, hasEpisode = true))
+            .isEqualTo(TvPlaybackKind.SERIES)
+        assertThat(resolveTvPlaybackKind("unknown", hasLiveChannel = true, hasEpisode = false))
+            .isEqualTo(TvPlaybackKind.LIVE)
+    }
+
+    @Test
+    fun `utility actions adapt to movie series and live capabilities`() {
+        assertThat(
+            tvPlayerUtilityActions(
+                playbackKind = TvPlaybackKind.MOVIE,
+                hasChannels = false,
+                hasPreviousEpisode = false,
+                hasNextEpisode = false,
+                hasAudioTracks = false,
+                hasSubtitleTracks = false
+            )
+        ).containsExactly(TvOverlayAction.SCREEN_MODE, TvOverlayAction.SETTINGS).inOrder()
+
+        assertThat(
+            tvPlayerUtilityActions(
+                playbackKind = TvPlaybackKind.SERIES,
+                hasChannels = false,
+                hasPreviousEpisode = true,
+                hasNextEpisode = true,
+                hasAudioTracks = true,
+                hasSubtitleTracks = true
+            )
+        ).containsExactly(
+            TvOverlayAction.PREVIOUS_EPISODE,
+            TvOverlayAction.NEXT_EPISODE,
+            TvOverlayAction.AUDIO,
+            TvOverlayAction.SUBTITLE,
+            TvOverlayAction.SCREEN_MODE,
+            TvOverlayAction.SETTINGS
+        ).inOrder()
+
+        assertThat(
+            tvPlayerUtilityActions(
+                playbackKind = TvPlaybackKind.LIVE,
+                hasChannels = false,
+                hasPreviousEpisode = false,
+                hasNextEpisode = false,
+                hasAudioTracks = false,
+                hasSubtitleTracks = false
+            )
+        ).containsExactly(
+            TvOverlayAction.EPG,
+            TvOverlayAction.SCREEN_MODE,
+            TvOverlayAction.SETTINGS
+        ).inOrder()
+    }
+
+    @Test
+    fun `focused seek target follows engine after pending window`() {
+        assertThat(
+            tvResolvedScrubPosition(
+                enginePosition = 35_000L,
+                localPosition = 30_000L,
+                duration = 120_000L,
+                pendingAgeMs = 2_000L
+            )
+        ).isEqualTo(35_000L)
+        assertThat(
+            tvResolvedScrubPosition(
+                enginePosition = 30_000L,
+                localPosition = 45_000L,
+                duration = 120_000L,
+                pendingAgeMs = 250L
+            )
+        ).isEqualTo(45_000L)
+    }
+
+    @Test
+    fun `panel back returns through category and settings hierarchy`() {
+        assertThat(
+            tvPlayerPanelBackTarget(TvPlayerPanel.CATEGORIES, TvPlayerPanel.NONE)
+        ).isEqualTo(TvPlayerPanel.CHANNELS)
+        assertThat(
+            tvPlayerPanelBackTarget(TvPlayerPanel.QUALITY, TvPlayerPanel.SETTINGS)
+        ).isEqualTo(TvPlayerPanel.SETTINGS)
+        assertThat(
+            tvPlayerPanelBackTarget(TvPlayerPanel.SETTINGS, TvPlayerPanel.NONE)
+        ).isEqualTo(TvPlayerPanel.NONE)
+    }
+
+    @Test
+    fun `movie subtitle uses only available metadata`() {
+        assertThat(
+            tvMoviePlaybackSubtitle(
+                Movie(
+                    playlistId = 1L,
+                    name = "Synthetic Movie",
+                    streamUrl = "https://example.test/movie.mp4",
+                    year = 2026,
+                    genre = "Drama"
+                )
+            )
+        ).isEqualTo("2026 • Drama")
+        assertThat(tvMoviePlaybackSubtitle(null)).isEmpty()
+    }
+
+    @Test
+    fun `quality controls require an adaptive exoplayer source`() {
+        assertThat(tvSupportsQualitySelection("VLC", true, 4)).isFalse()
+        assertThat(tvSupportsQualitySelection("EXOPLAYER", false, 1)).isFalse()
+        assertThat(tvSupportsQualitySelection("ExoPlayer", true, 1)).isTrue()
+        assertThat(tvSupportsQualitySelection("EXOPLAYER", false, 3)).isTrue()
+    }
 
     @Test
     fun `hidden vod direction is owned by seek without opening overlay navigation`() {
