@@ -25,6 +25,7 @@ fun buildPlaybackDiagnosticsReport(
         appendLine("surface=${state.isSurfaceReady} firstFrame=${state.hasRenderedFirstFrame}")
         appendLine("tracks=video:${state.hasVideoTrack},audio:${state.hasAudioTrack}")
         appendLine("video=${state.currentVideoResolution.ifBlank { "unknown" }} codec=${state.currentVideoCodec.ifBlank { "unknown" }} fps=${state.currentVideoFps.ifBlank { "unknown" }}")
+        appendLine("networkKbps=${state.networkSpeedKbps}")
         appendLine("bufferAheadMs=$bufferAheadMs")
         appendLine("source=${diagnostics.streamProtocol}:${diagnostics.streamHost}")
         appendLine("requestHeaders=$headers")

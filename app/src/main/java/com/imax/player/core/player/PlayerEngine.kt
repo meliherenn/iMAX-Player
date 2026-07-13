@@ -102,6 +102,7 @@ data class PlayerState(
     val currentVideoBitrate: String = "",
     val currentVideoCodec: String = "",
     val currentVideoFps: String = "",
+    val networkSpeedKbps: Long = 0L,
     val isAdaptiveStream: Boolean = false,
     val hasVideoTrack: Boolean = false,
     val hasAudioTrack: Boolean = false,

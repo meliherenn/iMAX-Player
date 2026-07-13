@@ -128,6 +128,9 @@ class VlcPlayerEngine @Inject constructor(
     private var currentVideoHeight = 0
     private var currentVideoCodec = ""
     private var currentVideoResolution = ""
+    private var currentVideoBitrate = ""
+    private var currentVideoFps = ""
+    private val networkThroughputSampler = NetworkThroughputSampler()
     private var currentAudioTracks: List<TrackInfo> = emptyList()
     private var currentSubtitleTracks: List<TrackInfo> = emptyList()
     private var selectedAudioTrack = -1
@@ -216,6 +219,9 @@ class VlcPlayerEngine @Inject constructor(
         currentVideoHeight = 0
         currentVideoCodec = ""
         currentVideoResolution = ""
+        currentVideoBitrate = ""
+        currentVideoFps = ""
+        networkThroughputSampler.reset()
         currentAudioTracks = emptyList()
         currentSubtitleTracks = emptyList()
         selectedAudioTrack = -1
@@ -241,6 +247,9 @@ class VlcPlayerEngine @Inject constructor(
         currentVideoHeight = 0
         currentVideoCodec = ""
         currentVideoResolution = ""
+        currentVideoBitrate = ""
+        currentVideoFps = ""
+        networkThroughputSampler.reset()
         currentAudioTracks = emptyList()
         currentSubtitleTracks = emptyList()
         selectedAudioTrack = -1
@@ -297,6 +306,9 @@ class VlcPlayerEngine @Inject constructor(
         currentVideoHeight = 0
         currentVideoCodec = ""
         currentVideoResolution = ""
+        currentVideoBitrate = ""
+        currentVideoFps = ""
+        networkThroughputSampler.reset()
         currentAudioTracks = emptyList()
         currentSubtitleTracks = emptyList()
         selectedAudioTrack = -1
@@ -733,6 +745,17 @@ class VlcPlayerEngine @Inject constructor(
                     ""
                 }
                 currentVideoCodec = track?.codec?.toString().orEmpty()
+                currentVideoBitrate = track?.bitrate
+                    ?.takeIf { it > 0 }
+                    ?.let { "${it / 1_000} kbps" }
+                    .orEmpty()
+                currentVideoFps = if (
+                    track != null && track.frameRateNum > 0 && track.frameRateDen > 0
+                ) {
+                    formatFrameRate(track.frameRateNum.toDouble() / track.frameRateDen.toDouble())
+                } else {
+                    ""
+                }
                 hasVideoTrack = currentVideoWidth > 0 && currentVideoHeight > 0
                 if (hasVideoTrack) {
                     firstFrameRendered = true
@@ -1049,7 +1072,7 @@ class VlcPlayerEngine @Inject constructor(
         progressJob = scope?.launch {
             while (isActive) {
                 publishState()
-                delay(250L)
+                delay(500L)
             }
         }
     }
@@ -1084,6 +1107,14 @@ class VlcPlayerEngine @Inject constructor(
             hasAudioTrack -> currentPosition >= 250L
             else -> false
         }
+        val networkSpeedKbps = if (
+            playbackState == PlaybackState.PLAYING || playbackState == PlaybackState.BUFFERING
+        ) {
+            networkThroughputSampler.sample()
+        } else {
+            networkThroughputSampler.reset()
+            0L
+        }
 
         _state.value = PlayerState(
             playbackState = playbackState,
@@ -1104,9 +1135,10 @@ class VlcPlayerEngine @Inject constructor(
             availableQualities = emptyList(),
             videoQualityMode = currentVideoQualityMode,
             currentVideoResolution = currentVideoResolution,
-            currentVideoBitrate = "",
+            currentVideoBitrate = currentVideoBitrate,
             currentVideoCodec = currentVideoCodec,
-            currentVideoFps = "",
+            currentVideoFps = currentVideoFps,
+            networkSpeedKbps = networkSpeedKbps,
             isAdaptiveStream = false,
             hasVideoTrack = hasVideoTrack,
             hasAudioTrack = hasAudioTrack,

@@ -100,6 +100,8 @@
     <string name="player_info_bitrate">Bit hızı</string>
     <string name="player_info_codec">Kodek</string>
     <string name="player_info_fps">Kare hızı</string>
+    <string name="player_info_network_speed">Ağ aktarım hızı</string>
+    <string name="player_network_speed_badge">AĞ %1$s</string>
     <string name="player_info_buffer">Arabellek</string>
     <string name="player_info_source">Kaynak</string>
     <string name="player_info_recovery">Kurtarma</string>
