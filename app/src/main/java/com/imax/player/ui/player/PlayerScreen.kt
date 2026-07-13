@@ -95,7 +95,7 @@ fun PlayerScreen(
     val channelListEpgPrograms by viewModel.channelListEpgPrograms.collectAsStateWithLifecycle()
     var controlsVisible by rememberSaveable { mutableStateOf(true) }
     var isScrubbing by remember { mutableStateOf(false) }
-    var scrubPosition by remember { mutableStateOf(0L) }
+    var scrubPosition by remember { mutableLongStateOf(0L) }
     var pendingSeekPosition by remember { mutableStateOf<Long?>(null) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showChannelSheet by remember { mutableStateOf(false) }
@@ -116,9 +116,9 @@ fun PlayerScreen(
     val maxVolume = remember { audioManager.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC) }
     var isDragging by remember { mutableStateOf(false) }
     var dragType by remember { mutableStateOf<String?>(null) } // "brightness" | "volume"
-    var dragValue by remember { mutableStateOf(0f) }  // 0..1 for display
-    var dragContinuousValue by remember { mutableStateOf(0f) }
-    var lastAppliedVolume by remember { mutableStateOf(-1) }
+    var dragValue by remember { mutableFloatStateOf(0f) }  // 0..1 for display
+    var dragContinuousValue by remember { mutableFloatStateOf(0f) }
+    var lastAppliedVolume by remember { mutableIntStateOf(-1) }
     var showDragIndicator by remember { mutableStateOf(false) }
     val playPauseFocusRequester = remember { FocusRequester() }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -128,8 +128,12 @@ fun PlayerScreen(
     val isSeriesPlayback = contentType == ContentType.SERIES.name || session.currentEpisode != null
     val isChannelSwitching = liveChannelSwitch.isSwitching
     val liveChannelAnchorId = liveChannelSwitch.targetChannelId ?: session.currentChannel?.id ?: contentId
-    val previousLiveChannel = adjacentLiveChannel(session.availableChannels, liveChannelAnchorId, -1)
-    val nextLiveChannel = adjacentLiveChannel(session.availableChannels, liveChannelAnchorId, 1)
+    val previousLiveChannel = remember(session.availableChannels, liveChannelAnchorId) {
+        adjacentLiveChannel(session.availableChannels, liveChannelAnchorId, -1)
+    }
+    val nextLiveChannel = remember(session.availableChannels, liveChannelAnchorId) {
+        adjacentLiveChannel(session.availableChannels, liveChannelAnchorId, 1)
+    }
     val showSwitchingOverlay = isChannelSwitching && !playerState.isPlaybackConfirmed
     val showBufferingOverlay = playerState.playbackState == PlaybackState.BUFFERING &&
         !playerState.isPlaybackConfirmed
@@ -295,7 +299,7 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(showChannelSheet, session.availableChannels.map(Channel::id)) {
+    LaunchedEffect(showChannelSheet, session.availableChannels) {
         if (showChannelSheet && session.availableChannels.isNotEmpty()) {
             viewModel.loadEpgForChannels(session.availableChannels)
         }
@@ -1565,13 +1569,23 @@ private fun PlayerSettingsContent(
                         "info" -> {
                             item {
                                 Column(modifier = Modifier.padding(20.dp)) {
-                                    StreamInfoRow("Resolution", playerState.currentVideoResolution.ifBlank { "—" })
+                                    StreamInfoRow(
+                                        "Resolution",
+                                        videoResolutionBadge(
+                                            playerState.videoWidth,
+                                            playerState.videoHeight
+                                        ).ifBlank { playerState.currentVideoResolution.ifBlank { "—" } }
+                                    )
                                     StreamInfoRow("Engine", diagnostics.engineName)
                                     StreamInfoRow("Playback", playerState.playbackState.name)
                                     StreamInfoRow("Confirmed", if (playerState.isPlaybackConfirmed) "Yes" else "No")
                                     StreamInfoRow("Bitrate", playerState.currentVideoBitrate.ifBlank { "—" })
                                     StreamInfoRow("Codec", playerState.currentVideoCodec.ifBlank { "—" })
                                     StreamInfoRow("FPS", playerState.currentVideoFps.ifBlank { "—" })
+                                    StreamInfoRow(
+                                        stringResource(R.string.player_info_network_speed),
+                                        formatNetworkSpeed(playerState.networkSpeedKbps).ifBlank { "—" }
+                                    )
                                     StreamInfoRow("Video Size", if (playerState.videoWidth > 0) "${playerState.videoWidth}x${playerState.videoHeight}" else "—")
                                     StreamInfoRow("Adaptive", if (playerState.isAdaptiveStream) "Yes" else "No")
                                     StreamInfoRow("Display Mode", playerState.aspectRatioMode.label)
