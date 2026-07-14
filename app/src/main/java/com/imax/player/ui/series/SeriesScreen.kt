@@ -112,7 +112,6 @@ private fun TvSeriesContent(
     } else {
         state.series
     }
-    val firstSeriesFocusRequester = remember(display.firstOrNull()?.id) { FocusRequester() }
     var hasRequestedInitialFocus by remember { mutableStateOf(false) }
 
     // Preserve the current category/grid focus across filtering and data refreshes. The
@@ -127,33 +126,30 @@ private fun TvSeriesContent(
 
     Row(modifier = Modifier.fillMaxSize()) {
         TvCategoryPanel {
-            item(key = "__all_series__") {
+            item(key = tvCategoryLazyKey("series", null)) {
                 TvRailCategoryItem(
                     name = stringResource(R.string.category_all),
                     isSelected = state.selectedCategory == null,
                     modifier = Modifier
                         .focusRequester(allCategoryFocusRequester)
                         .focusProperties {
-                            right = if (display.isNotEmpty()) {
-                                firstSeriesFocusRequester
-                            } else {
-                                FocusRequester.Cancel
-                            }
+                            // LazyGrid can preserve a scrolled viewport across filtering. Use
+                            // spatial traversal so RIGHT never targets a detached index-zero row.
+                            if (display.isEmpty()) right = FocusRequester.Cancel
                             up = FocusRequester.Cancel
                         },
                     onClick = { viewModel.selectCategory(null) }
                 )
             }
-            itemsIndexed(state.categories, key = { _, cat -> cat }) { index, cat ->
+            itemsIndexed(
+                items = state.categories,
+                key = { _, cat -> tvCategoryLazyKey("series", cat) }
+            ) { index, cat ->
                 TvRailCategoryItem(
                     name = cat,
                     isSelected = state.selectedCategory == cat,
                     modifier = Modifier.focusProperties {
-                        right = if (display.isNotEmpty()) {
-                            firstSeriesFocusRequester
-                        } else {
-                            FocusRequester.Cancel
-                        }
+                        if (display.isEmpty()) right = FocusRequester.Cancel
                         if (index == state.categories.lastIndex) {
                             down = FocusRequester.Cancel
                         }
@@ -178,11 +174,6 @@ private fun TvSeriesContent(
             ) {
                 items(display, key = { it.id }) { s ->
                     ContentPosterCard(title = s.name, posterUrl = s.posterUrl, rating = s.rating, year = s.year, isTv = true,
-                        modifier = if (s.id == display.firstOrNull()?.id) {
-                            Modifier.focusRequester(firstSeriesFocusRequester)
-                        } else {
-                            Modifier
-                        },
                         onClick = { onSeriesClick(s.id) })
                 }
             }

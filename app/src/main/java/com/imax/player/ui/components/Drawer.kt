@@ -14,6 +14,7 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -197,9 +198,17 @@ fun TvDrawerLayout(
         if (!hasRequestedFallbackFocus) {
             delay(140)
             if (!layoutHasFocus) {
-                selectedMenuRoute
-                    ?.let(itemFocusRequesters::get)
-                    ?.requestFocusSafely("TV drawer fallback focus $selectedMenuRoute")
+                selectedMenuRoute?.let { route ->
+                    val routeIndex = menuRoutes.indexOf(route)
+                    val requester = itemFocusRequesters[route]
+                    if (routeIndex >= 0 && requester != null) {
+                        listState.scrollAndRequestFocusSafely(
+                            index = routeIndex,
+                            requester = requester,
+                            reason = "TV drawer fallback focus $route"
+                        )
+                    }
+                }
             }
             hasRequestedFallbackFocus = true
         }
@@ -221,8 +230,15 @@ fun TvDrawerLayout(
         if (!drawerExpanded) return@LaunchedEffect
 
         delay(80)
-        itemFocusRequesters[route]
-            ?.requestFocusSafely("TV drawer remote focus $route")
+        val routeIndex = menuRoutes.indexOf(route)
+        val requester = itemFocusRequesters[route]
+        if (routeIndex >= 0 && requester != null) {
+            listState.scrollAndRequestFocusSafely(
+                index = routeIndex,
+                requester = requester,
+                reason = "TV drawer remote focus $route"
+            )
+        }
         pendingDrawerFocusRoute = null
     }
 
@@ -257,7 +273,11 @@ fun TvDrawerLayout(
                         // Consuming the event when no target exists is deliberate: otherwise an
                         // unhandled event can escape to the Activity on some TV launchers.
                         if (focusedDrawerTarget != null) {
-                            focusManager.moveFocus(FocusDirection.Right)
+                            runCatching { focusManager.moveFocus(FocusDirection.Right) }
+                                .onFailure { error ->
+                                    Timber.tag(TV_DRAWER_LOG_TAG)
+                                        .w(error, "Unable to move focus from drawer to content")
+                                }
                             true
                         } else {
                             false
@@ -317,17 +337,17 @@ fun TvDrawerLayout(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 contentPadding = PaddingValues(bottom = 8.dp)
             ) {
-                itemsIndexed(items) { index, item ->
+                itemsIndexed(
+                    items = items,
+                    key = { _, item -> item.route }
+                ) { index, item ->
                     TvDrawerItemRow(
                         item = item,
                         isSelected = selectedRoute == item.route,
                         isExpanded = drawerExpanded,
                         focusRequester = itemFocusRequesters.getValue(item.route),
-                        previousFocusRequester = items.getOrNull(index - 1)?.route
-                            ?.let { route -> itemFocusRequesters.getValue(route) },
-                        nextFocusRequester = items.getOrNull(index + 1)?.route
-                            ?.let { route -> itemFocusRequesters.getValue(route) }
-                            ?: itemFocusRequesters.getValue(Routes.EXIT),
+                        trapUp = index == 0,
+                        trapDown = false,
                         onFocusChanged = { isFocused ->
                             if (isFocused) {
                                 focusedDrawerTarget = item.route
@@ -350,9 +370,8 @@ fun TvDrawerLayout(
                         isSelected = false,
                         isExpanded = drawerExpanded,
                         focusRequester = itemFocusRequesters.getValue(Routes.EXIT),
-                        previousFocusRequester = items.lastOrNull()?.route
-                            ?.let { route -> itemFocusRequesters.getValue(route) },
-                        nextFocusRequester = null,
+                        trapUp = items.isEmpty(),
+                        trapDown = true,
                         onFocusChanged = { isFocused ->
                             if (isFocused) {
                                 focusedDrawerTarget = Routes.EXIT
@@ -431,6 +450,18 @@ private fun FocusRequester.requestFocusSafely(reason: String) {
         .onFailure { error ->
             Timber.tag(TV_DRAWER_LOG_TAG).w(error, "Unable to request focus for %s", reason)
         }
+}
+
+private suspend fun LazyListState.scrollAndRequestFocusSafely(
+    index: Int,
+    requester: FocusRequester,
+    reason: String
+) {
+    // A LazyColumn owns only the visible focus nodes. Scroll first so programmatic focus never
+    // points at a requester whose item has not been composed yet.
+    scrollToItem(index)
+    withFrameNanos { }
+    requester.requestFocusSafely(reason)
 }
 
 @Composable
@@ -598,8 +629,8 @@ private fun TvDrawerItemRow(
     isSelected: Boolean,
     isExpanded: Boolean,
     focusRequester: FocusRequester,
-    previousFocusRequester: FocusRequester?,
-    nextFocusRequester: FocusRequester?,
+    trapUp: Boolean,
+    trapDown: Boolean,
     onFocusChanged: (Boolean) -> Unit,
     onClick: () -> Unit
 ) {
@@ -618,8 +649,10 @@ private fun TvDrawerItemRow(
             }
             .focusProperties {
                 left = FocusRequester.Cancel
-                up = previousFocusRequester ?: FocusRequester.Cancel
-                down = nextFocusRequester ?: FocusRequester.Cancel
+                // Interior movement must use LazyColumn's beyond-bounds search. An explicit
+                // requester for an off-screen neighbor is detached and throws from focusSearch.
+                if (trapUp) up = FocusRequester.Cancel
+                if (trapDown) down = FocusRequester.Cancel
             }
             .focusRequester(focusRequester)
             .testTag("tv_drawer_item_${item.route}")
