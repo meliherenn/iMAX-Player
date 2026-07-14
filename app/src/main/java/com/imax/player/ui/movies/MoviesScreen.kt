@@ -131,7 +131,6 @@ private fun TvMoviesContent(
     val displayMovies = if (state.selectedCategory != null)
         state.movies.filter { it.categoryName == state.selectedCategory }
     else state.movies
-    val firstMovieFocusRequester = remember(displayMovies.firstOrNull()?.id) { FocusRequester() }
     var hasRequestedInitialFocus by remember { mutableStateOf(false) }
 
     // Category changes are initiated from the focused category item. Requesting focus again
@@ -146,33 +145,31 @@ private fun TvMoviesContent(
 
     Row(modifier = Modifier.fillMaxSize()) {
         TvCategoryPanel {
-            item(key = "__all_movies__") {
+            item(key = tvCategoryLazyKey("movies", null)) {
                 TvRailCategoryItem(
                     name = stringResource(R.string.category_all),
                     isSelected = state.selectedCategory == null,
                     modifier = Modifier
                         .focusRequester(allCategoryFocusRequester)
                         .focusProperties {
-                            right = if (displayMovies.isNotEmpty()) {
-                                firstMovieFocusRequester
-                            } else {
-                                FocusRequester.Cancel
-                            }
+                            // Let spatial focus search choose a currently composed grid card.
+                            // The grid may retain a non-zero scroll position after filtering,
+                            // so its first item is not necessarily attached.
+                            if (displayMovies.isEmpty()) right = FocusRequester.Cancel
                             up = FocusRequester.Cancel
                         },
                     onClick = { viewModel.selectCategory(null) }
                 )
             }
-            itemsIndexed(state.categories, key = { _, cat -> cat }) { index, cat ->
+            itemsIndexed(
+                items = state.categories,
+                key = { _, cat -> tvCategoryLazyKey("movies", cat) }
+            ) { index, cat ->
                 TvRailCategoryItem(
                     name = cat,
                     isSelected = state.selectedCategory == cat,
                     modifier = Modifier.focusProperties {
-                        right = if (displayMovies.isNotEmpty()) {
-                            firstMovieFocusRequester
-                        } else {
-                            FocusRequester.Cancel
-                        }
+                        if (displayMovies.isEmpty()) right = FocusRequester.Cancel
                         if (index == state.categories.lastIndex) {
                             down = FocusRequester.Cancel
                         }
@@ -203,11 +200,6 @@ private fun TvMoviesContent(
                         year = movie.year,
                         isTv = true,
                         onPosterError = { viewModel.repairArtwork(movie.id) },
-                        modifier = if (movie.id == displayMovies.firstOrNull()?.id) {
-                            Modifier.focusRequester(firstMovieFocusRequester)
-                        } else {
-                            Modifier
-                        },
                         onClick = { onMovieClick(movie.id) }
                     )
                 }

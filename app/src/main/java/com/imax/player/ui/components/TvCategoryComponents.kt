@@ -41,6 +41,11 @@ import androidx.compose.ui.unit.dp
 import com.imax.player.core.designsystem.theme.ImaxColors
 import com.imax.player.core.designsystem.theme.LocalImaxDimens
 
+internal fun tvCategoryLazyKey(scope: String, category: String?): String = when (category) {
+    null -> "$scope:all"
+    else -> "$scope:item:$category"
+}
+
 @Composable
 fun TvCategoryPanel(
     modifier: Modifier = Modifier,

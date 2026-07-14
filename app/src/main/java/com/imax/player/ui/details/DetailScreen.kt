@@ -961,9 +961,11 @@ private fun GenreChipsRow(genre: String, modifier: Modifier = Modifier) {
 
 @Composable
 private fun RatingBar(rating: Double, modifier: Modifier = Modifier) {
+    val normalizedRating = normalizeContentRating(rating)
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
-        val filledStars = (rating / 2).toInt()
-        val halfStar = (rating / 2) - filledStars >= 0.5
+        val starRating = normalizedRating / 2
+        val filledStars = starRating.toInt().coerceIn(0, 5)
+        val halfStar = filledStars < 5 && starRating - filledStars >= 0.5
         repeat(filledStars) {
             Icon(Icons.Filled.Star, contentDescription = null, tint = ImaxColors.RatingStarColor, modifier = Modifier.size(18.dp))
         }
@@ -971,16 +973,21 @@ private fun RatingBar(rating: Double, modifier: Modifier = Modifier) {
             @Suppress("DEPRECATION")
             Icon(Icons.Filled.StarHalf, contentDescription = null, tint = ImaxColors.RatingStarColor, modifier = Modifier.size(18.dp))
         }
-        repeat(5 - filledStars - if (halfStar) 1 else 0) {
+        repeat((5 - filledStars - if (halfStar) 1 else 0).coerceAtLeast(0)) {
             Icon(Icons.Filled.StarBorder, contentDescription = null, tint = ImaxColors.TextTertiary.copy(alpha = 0.4f), modifier = Modifier.size(18.dp))
         }
         Spacer(modifier = Modifier.width(8.dp))
         Text(
-            String.format(java.util.Locale.US, "%.1f / 10", rating),
+            String.format(java.util.Locale.US, "%.1f / 10", normalizedRating),
             style = MaterialTheme.typography.labelMedium,
             color = ImaxColors.TextTertiary
         )
     }
+}
+
+internal fun normalizeContentRating(rating: Double): Double = when {
+    !rating.isFinite() -> 0.0
+    else -> rating.coerceIn(0.0, 10.0)
 }
 
 @Composable

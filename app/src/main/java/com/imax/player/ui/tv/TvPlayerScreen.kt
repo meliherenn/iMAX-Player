@@ -1839,8 +1839,6 @@ private fun TvPlaybackOverlay(
     val headerDownRequester = overlayActionRequesters.getValue(
         if (shouldShowProgress) TvOverlayAction.SEEK else TvOverlayAction.PLAY_PAUSE
     )
-    val firstUtilityRequester = utilityActions.firstOrNull()
-        ?.let(overlayActionRequesters::getValue)
     val previousEnabled = if (isLivePlayback) hasPreviousChannel else playerState.isSeekable
     val nextEnabled = if (isLivePlayback) hasNextChannel else playerState.isSeekable
     val utilityListState = rememberLazyListState()
@@ -2034,7 +2032,6 @@ private fun TvPlaybackOverlay(
                             leftFocusRequester = FocusRequester.Cancel,
                             rightFocusRequester = overlayActionRequesters.getValue(TvOverlayAction.PLAY_PAUSE),
                             upFocusRequester = primaryUpRequester,
-                            downFocusRequester = firstUtilityRequester,
                             onFocused = { onActionFocused(TvOverlayAction.MAIN_PREVIOUS) },
                             compact = isLivePlayback,
                             onClick = onPrevious
@@ -2053,7 +2050,6 @@ private fun TvPlaybackOverlay(
                                 .getValue(TvOverlayAction.MAIN_NEXT)
                                 .takeIf { nextEnabled } ?: FocusRequester.Cancel,
                             upFocusRequester = primaryUpRequester,
-                            downFocusRequester = firstUtilityRequester,
                             onFocused = { onActionFocused(TvOverlayAction.PLAY_PAUSE) },
                             compact = isLivePlayback,
                             onClick = onPlayPause
@@ -2067,7 +2063,6 @@ private fun TvPlaybackOverlay(
                             leftFocusRequester = overlayActionRequesters.getValue(TvOverlayAction.PLAY_PAUSE),
                             rightFocusRequester = FocusRequester.Cancel,
                             upFocusRequester = primaryUpRequester,
-                            downFocusRequester = firstUtilityRequester,
                             onFocused = { onActionFocused(TvOverlayAction.MAIN_NEXT) },
                             compact = isLivePlayback,
                             onClick = onNext
@@ -2723,6 +2718,7 @@ private fun TvPlayerPanelHost(
 }
 
 @Composable
+@OptIn(ExperimentalComposeUiApi::class)
 private fun TvOptionPanel(
     title: String,
     items: List<TvPanelOption>,
@@ -2825,10 +2821,12 @@ private fun TvOptionPanel(
                     icon = Icons.AutoMirrored.Filled.ArrowBack,
                     label = dismissLabel,
                     focusRequester = closeRequester,
-                    downFocusRequester = firstEnabledIndex?.let { index ->
-                        optionRequesters.getValue(optionKeys[initialFocusIndex ?: index])
-                    },
-                    trapDirectionalFocus = true,
+                    // The options list is lazy and can be positioned far from the initially
+                    // selected item. Keep the fixed header edges trapped but let DOWN choose a
+                    // currently composed option through spatial focus search.
+                    leftFocusRequester = FocusRequester.Cancel,
+                    rightFocusRequester = FocusRequester.Cancel,
+                    upFocusRequester = FocusRequester.Cancel,
                     onFocused = {
                         visualFocusIndex = null
                         if (firstEnabledIndex != null) focusedOptionKey = closeFocusKey
