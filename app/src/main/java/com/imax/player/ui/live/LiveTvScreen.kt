@@ -201,21 +201,19 @@ private fun TvLiveTvContent(
     val displayCategories = remember(state.groups, allCategoryLabel) {
         listOf(
             TvCategoryRailItem(
-                id = TV_ALL_CATEGORY_KEY,
+                id = tvCategoryLazyKey("live", null),
                 title = allCategoryLabel,
                 group = null
             )
         ) + state.groups.map { group ->
             TvCategoryRailItem(
-                id = group,
+                id = tvCategoryLazyKey("live", group),
                 title = group,
                 group = group
             )
         }
     }
-    val categoryFocusRequesters = remember(displayCategories.map { it.id }) {
-        displayCategories.associate { it.id to FocusRequester() }
-    }
+    val initialCategoryFocusRequester = remember { FocusRequester() }
     var hasRequestedInitialFocus by remember { mutableStateOf(false) }
     Row(modifier = Modifier.fillMaxSize()) {
         val display = if (state.selectedGroup != null)
@@ -228,25 +226,15 @@ private fun TvLiveTvContent(
             }
         }
 
-        val channelFocusRequesters = remember(display.map(Channel::id)) {
-            display.associate { it.id to FocusRequester() }
-        }
-        val selectedCategoryRequester = categoryFocusRequesters[state.selectedGroup ?: TV_ALL_CATEGORY_KEY]
-        val firstChannelRequester = display.firstOrNull()
-            ?.let { channel -> channelFocusRequesters[channel.id] }
-
         // A selected group and the first channel change frequently as EPG/content flows
         // update. Re-requesting a category on each change interrupted D-pad navigation and
         // made focus jump back to the category rail. Establish one deterministic entry focus
         // only; normal focus traversal owns all subsequent updates.
-        LaunchedEffect(state.isLoading, selectedCategoryRequester, firstChannelRequester) {
+        LaunchedEffect(state.isLoading) {
             if (!hasRequestedInitialFocus && !state.isLoading) {
-                val initialRequester = selectedCategoryRequester ?: firstChannelRequester
-                if (initialRequester != null) {
-                    withFrameNanos { }
-                    initialRequester.requestFocusSafely()
-                    hasRequestedInitialFocus = true
-                }
+                withFrameNanos { }
+                initialCategoryFocusRequester.requestFocusSafely()
+                hasRequestedInitialFocus = true
             }
         }
 
@@ -256,12 +244,12 @@ private fun TvLiveTvContent(
                     name = category.title,
                     isSelected = state.selectedGroup == category.group,
                     modifier = Modifier
-                        .then(
-                            categoryFocusRequesters[category.id]?.let { Modifier.focusRequester(it) }
-                                ?: Modifier
-                        )
+                        .then(if (index == 0) Modifier.focusRequester(initialCategoryFocusRequester) else Modifier)
                         .focusProperties {
-                            right = firstChannelRequester ?: FocusRequester.Cancel
+                            // Both rails are lazy and retain scroll state. Default spatial search
+                            // selects a visible channel; an explicit index-zero requester can be
+                            // detached after the channel list has scrolled.
+                            if (display.isEmpty()) right = FocusRequester.Cancel
                             // Prevent wrap-around: block UP on first item, DOWN on last item
                             if (index == 0) up = FocusRequester.Cancel
                             if (index == displayCategories.lastIndex) down = FocusRequester.Cancel
@@ -282,18 +270,15 @@ private fun TvLiveTvContent(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                itemsIndexed(display, key = { _, channel -> channel.id }) { index, channel ->
+                itemsIndexed(display, key = { _, channel -> channel.id }) { _, channel ->
                     ChannelListItem(
                         channel = channel,
                         isTv = true,
                         epgProgram = state.epgPrograms[channel.id],
                         modifier = Modifier
-                            .then(
-                                channelFocusRequesters[channel.id]?.let { Modifier.focusRequester(it) }
-                                    ?: Modifier
-                            )
                             .focusProperties {
-                                left = selectedCategoryRequester ?: FocusRequester.Cancel
+                                // LEFT uses spatial focus search to a currently visible category.
+                                // The selected category can be outside the composed viewport.
                                 right = FocusRequester.Cancel
                             },
                         onClick = {
@@ -590,8 +575,6 @@ private data class TvCategoryRailItem(
     val title: String,
     val group: String?
 )
-
-private const val TV_ALL_CATEGORY_KEY = "__tv_all__"
 
 private fun FocusRequester.requestFocusSafely() {
     runCatching { requestFocus() }
