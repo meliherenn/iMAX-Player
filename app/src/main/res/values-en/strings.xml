@@ -263,4 +263,12 @@
     <string name="epg_current_program_format">Now: %1$s</string>
     <string name="epg_progress_percent_format">%1$s - %2$s • %3$d%% complete</string>
     <string name="channel_number_hint">Channel No</string>
+    <string name="category_search_hint">Search categories…</string>
+    <string name="category_no_matches">No categories match “%1$s”</string>
+    <string name="action_clear_filter">Clear Filter</string>
+    <string name="action_clear_search">Clear Search</string>
+    <plurals name="category_count">
+        <item quantity="one">%1$d category</item>
+        <item quantity="other">%1$d categories</item>
+    </plurals>
 </resources>

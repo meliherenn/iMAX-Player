@@ -35,9 +35,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.imax.player.core.designsystem.theme.A2Motion
 import com.imax.player.core.designsystem.theme.ImaxColors
 import com.imax.player.core.designsystem.theme.LocalImaxDimens
 
@@ -52,14 +57,11 @@ fun TvCategoryPanel(
     content: LazyListScope.() -> Unit
 ) {
     val dimens = LocalImaxDimens.current
-    val panelShape = RoundedCornerShape(22.dp)
-    val panelBackground = Color(0xFF120D0D)
-    val panelBorder = Color(0xFF5C3A2D)
-    val panelInnerGlow = Color(0x26FFB47A)
+    val panelShape = RoundedCornerShape(dimens.borderRadius)
 
     Box(
         modifier = modifier
-            .width(dimens.categoryPanelWidth + 42.dp)
+            .width(dimens.categoryPanelWidth)
             .fillMaxHeight()
             .padding(start = 16.dp, top = 16.dp, bottom = 16.dp, end = 14.dp)
     ) {
@@ -67,22 +69,14 @@ fun TvCategoryPanel(
             modifier = Modifier
                 .fillMaxSize()
                 .clip(panelShape)
-                .background(panelBackground)
+                .background(ImaxColors.Surface)
                 .border(
-                    width = 2.dp,
-                    color = panelBorder,
+                    width = 1.dp,
+                    color = ImaxColors.CardBorder,
                     shape = panelShape
                 )
                 .padding(horizontal = 10.dp, vertical = 14.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .width(3.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(panelInnerGlow)
-                    .align(Alignment.CenterStart)
-            )
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
@@ -102,90 +96,89 @@ fun TvRailCategoryItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val dimens = LocalImaxDimens.current
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
-    val itemShape = RoundedCornerShape(18.dp)
+    val itemShape = RoundedCornerShape(14.dp)
 
     val backgroundColor by animateColorAsState(
         targetValue = when {
-            isFocused -> Color.White
-            isSelected -> Color.White.copy(alpha = 0.12f)
+            isFocused -> ImaxColors.SurfaceFocus
+            isSelected -> ImaxColors.SurfaceSelected
             else -> Color.Transparent
         },
-        animationSpec = tween(180),
+        animationSpec = tween(A2Motion.StandardMillis),
         label = "tvCategoryBg"
     )
 
     val contentColor by animateColorAsState(
         targetValue = when {
-            isFocused -> Color.Black
-            isSelected -> Color.White
+            isFocused || isSelected -> ImaxColors.TextPrimary
             else -> ImaxColors.TextSecondary
         },
-        animationSpec = tween(180),
+        animationSpec = tween(A2Motion.StandardMillis),
         label = "tvCategoryText"
     )
 
     val trailingGlowColor by animateColorAsState(
         targetValue = when {
-            isFocused -> Color.Black.copy(alpha = 0.2f)
-            isSelected -> Color.White.copy(alpha = 0.2f)
+            isFocused -> ImaxColors.Primary.copy(alpha = 0.22f)
+            isSelected -> ImaxColors.Secondary.copy(alpha = 0.22f)
             else -> Color.Transparent
         },
-        animationSpec = tween(180),
+        animationSpec = tween(A2Motion.StandardMillis),
         label = "tvCategoryGlow"
     )
 
     val effectiveScale by animateFloatAsState(
         targetValue = when {
-            isFocused -> 1.08f
-            isSelected -> 1.02f
+            isFocused -> A2Motion.FocusScale
             else -> 1f
         },
-        animationSpec = tween(180),
+        animationSpec = tween(A2Motion.StandardMillis),
         label = "tvCategoryEffectiveScale"
     )
 
     val effectiveBorderWidth by animateDpAsState(
         targetValue = when {
             isFocused -> 4.dp
-            isSelected -> 1.dp
+            isSelected -> 2.dp
             else -> 0.dp
         },
-        animationSpec = tween(180),
+        animationSpec = tween(A2Motion.StandardMillis),
         label = "tvCategoryEffectiveBorderWidth"
     )
 
     val borderColor by animateColorAsState(
         targetValue = when {
             isFocused -> ImaxColors.FocusBorder
-            isSelected -> Color.White.copy(alpha = 0.4f)
+            isSelected -> ImaxColors.SelectedBorder
             else -> Color.Transparent
         },
-        animationSpec = tween(180),
+        animationSpec = tween(A2Motion.StandardMillis),
         label = "tvCategoryBorderColor"
     )
 
     val accentWidth by animateDpAsState(
         targetValue = when {
-            isFocused -> 8.dp
+            isFocused -> 4.dp
             isSelected -> 4.dp
             else -> 0.dp
         },
-        animationSpec = tween(180),
+        animationSpec = tween(A2Motion.StandardMillis),
         label = "tvCategoryAccentWidth"
     )
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 68.dp)
+            .heightIn(min = dimens.touchTargetMin)
             .graphicsLayer {
                 scaleX = effectiveScale
                 scaleY = effectiveScale
                 this.shape = itemShape
                 clip = false
-                shadowElevation = if (isFocused) 16.dp.toPx() else 0f
+                shadowElevation = if (isFocused) 20.dp.toPx() else 0f
                 ambientShadowColor = ImaxColors.FocusGlow
                 spotShadowColor = ImaxColors.FocusGlow
             }
@@ -197,6 +190,10 @@ fun TvRailCategoryItem(
                 indication = null,
                 onClick = onClick
             )
+            .semantics {
+                role = Role.Button
+                selected = isSelected
+            }
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -205,7 +202,7 @@ fun TvRailCategoryItem(
                 .width(accentWidth)
                 .height(36.dp)
                 .clip(RoundedCornerShape(999.dp))
-                .background(if (isFocused) ImaxColors.FocusBorder else Color.White)
+                .background(if (isFocused) ImaxColors.FocusBorder else ImaxColors.Secondary)
         )
         Spacer(modifier = Modifier.width(if (accentWidth > 0.dp) 12.dp else 6.dp))
         Text(

@@ -29,6 +29,10 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -36,11 +40,17 @@ import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
 import coil.request.ImageRequest
 import com.imax.player.R
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import com.imax.player.core.common.orderCategoryNames
 import com.imax.player.core.common.isUsableArtworkUrl
+import com.imax.player.core.designsystem.theme.A2Motion
 import com.imax.player.core.designsystem.theme.ImaxColors
 import com.imax.player.core.designsystem.theme.LocalImaxDimens
+import com.imax.player.ui.components.a2.A2ActionButton
+import com.imax.player.ui.components.a2.A2ActionVariant
+import com.imax.player.ui.components.a2.A2StatusSurface
+import com.imax.player.ui.components.a2.A2StatusType
 import java.util.Locale
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -56,14 +66,18 @@ fun ImaxCard(
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (isFocused) { if (isTv) 1.08f else 1.05f } else 1f,
-        animationSpec = tween(200), label = "cardScale"
+        targetValue = if (isFocused) A2Motion.FocusScale else 1f,
+        animationSpec = tween(A2Motion.StandardMillis), label = "cardScale"
     )
     val borderColor by animateColorAsState(
         targetValue = if (isFocused) ImaxColors.FocusBorder else ImaxColors.CardBorder,
-        animationSpec = tween(200), label = "cardBorder"
+        animationSpec = tween(A2Motion.StandardMillis), label = "cardBorder"
     )
-    val borderWidth = if (isFocused) { if (isTv) 3.dp else 2.dp } else 1.dp
+    val borderWidth = if (isFocused) {
+        if (isTv) LocalImaxDimens.current.focusBorderWidth else 2.dp
+    } else {
+        1.dp
+    }
 
     Card(
         modifier = modifier
@@ -71,8 +85,7 @@ fun ImaxCard(
                 scaleX = scale
                 scaleY = scale
             }
-            .onFocusChanged { isFocused = it.isFocused }
-            .focusable(),
+            .onFocusChanged { isFocused = it.isFocused },
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = ImaxColors.CardBackground),
         border = BorderStroke(borderWidth, borderColor),
@@ -104,8 +117,8 @@ fun ContentPosterCard(
             isFocused = isFocused,
             defaultSurface = ImaxColors.CardBackground,
             selectedSurface = ImaxColors.CardBackground,
-            focusedSurface = ImaxColors.SurfaceElevated,
-            selectedFocusedSurface = Color(0xFF5C3C2C)
+            focusedSurface = ImaxColors.SurfaceFocus,
+            selectedFocusedSurface = ImaxColors.SurfaceFocus
         )
     } else {
         null
@@ -113,10 +126,10 @@ fun ContentPosterCard(
     val scale by animateFloatAsState(
         targetValue = when {
             tvFocusState != null -> tvFocusState.scale
-            isFocused -> 1.08f
+            isFocused -> A2Motion.FocusScale
             else -> 1f
         },
-        animationSpec = tween(200), label = "posterScale"
+        animationSpec = tween(A2Motion.StandardMillis), label = "posterScale"
     )
     val borderWidth by animateDpAsState(
         targetValue = when {
@@ -124,27 +137,27 @@ fun ContentPosterCard(
             isFocused -> dimens.focusBorderWidth
             else -> 0.dp
         },
-        animationSpec = tween(200), label = "posterBorderWidth"
+        animationSpec = tween(A2Motion.StandardMillis), label = "posterBorderWidth"
     )
     val glowAlpha by animateFloatAsState(
-        targetValue = if (tvFocusState != null && isFocused) 0.68f else if (isFocused) 0.4f else 0f,
-        animationSpec = tween(200), label = "glowAlpha"
+        targetValue = if (isFocused) 0.14f else 0f,
+        animationSpec = tween(A2Motion.StandardMillis), label = "glowAlpha"
     )
     val backgroundColor by animateColorAsState(
         targetValue = when {
             tvFocusState != null -> tvFocusState.backgroundColor
-            isFocused -> ImaxColors.SurfaceVariant
+            isFocused -> ImaxColors.SurfaceFocus
             else -> ImaxColors.CardBackground
         },
-        animationSpec = tween(200),
+        animationSpec = tween(A2Motion.StandardMillis),
         label = "posterBackground"
     )
     val focusTint by animateColorAsState(
         targetValue = when {
-            tvFocusState != null && isFocused -> ImaxColors.Primary.copy(alpha = 0.24f)
+            tvFocusState != null && isFocused -> ImaxColors.Primary.copy(alpha = 0.10f)
             else -> Color.Transparent
         },
-        animationSpec = tween(200),
+        animationSpec = tween(A2Motion.StandardMillis),
         label = "posterFocusTint"
     )
 
@@ -225,7 +238,7 @@ fun ContentPosterCard(
                 .fillMaxWidth()
                 .background(
                     when {
-                        isTv && isFocused -> ImaxColors.Primary.copy(alpha = 0.12f)
+                        isTv && isFocused -> ImaxColors.SurfaceFocus
                         else -> Color.Transparent
                     }
                 )
@@ -397,54 +410,17 @@ fun GradientButton(
     isTv: Boolean = false,
     focusRequester: FocusRequester? = null
 ) {
-    var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) { if (isTv) 1.10f else 1.05f } else 1f,
-        animationSpec = tween(150), label = "btnScale"
-    )
-    val dimens = LocalImaxDimens.current
-
-    Button(
+    A2ActionButton(
+        text = text,
         onClick = onClick,
         modifier = modifier
-            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .onFocusChanged { isFocused = it.isFocused }
-            .then(
-                if (isFocused) Modifier.border(if (isTv) 3.dp else 2.dp, ImaxColors.FocusBorder, RoundedCornerShape(12.dp))
-                else Modifier
-            ),
+            .then(if (isTv) Modifier.defaultMinSize(minHeight = 56.dp) else Modifier)
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),
+        variant = A2ActionVariant.Primary,
+        icon = icon,
         enabled = enabled,
-        shape = RoundedCornerShape(12.dp),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = Color.Transparent,
-            disabledContainerColor = ImaxColors.SurfaceVariant
-        ),
-        contentPadding = PaddingValues(0.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .background(
-                    Brush.horizontalGradient(
-                        colors = listOf(ImaxColors.GradientStart, ImaxColors.GradientEnd)
-                    ),
-                    RoundedCornerShape(12.dp)
-                )
-                .padding(horizontal = 24.dp, vertical = 12.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
-            ) {
-                if (icon != null) {
-                    Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                }
-                Text(text = text, style = MaterialTheme.typography.labelLarge, color = Color.White)
-            }
-        }
-    }
+        contentDescription = text
+    )
 }
 
 @Composable
@@ -457,43 +433,17 @@ fun ImaxOutlinedButton(
     isTv: Boolean = false,
     focusRequester: FocusRequester? = null
 ) {
-    var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) { if (isTv) 1.10f else 1.05f } else 1f,
-        animationSpec = tween(150), label = "outBtnScale"
-    )
-
-    OutlinedButton(
+    A2ActionButton(
+        text = text,
         onClick = onClick,
         modifier = modifier
-            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .onFocusChanged { isFocused = it.isFocused }
-            .then(
-                if (isFocused) Modifier.border(if (isTv) 3.dp else 2.dp, ImaxColors.FocusBorder, RoundedCornerShape(12.dp))
-                else Modifier
-            ),
+            .then(if (isTv) Modifier.defaultMinSize(minHeight = 56.dp) else Modifier)
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),
+        variant = A2ActionVariant.Secondary,
+        icon = icon,
         enabled = enabled,
-        shape = RoundedCornerShape(12.dp),
-        colors = ButtonDefaults.outlinedButtonColors(
-            contentColor = ImaxColors.TextPrimary,
-            disabledContentColor = ImaxColors.TextSecondary
-        ),
-        border = BorderStroke(1.dp, if (isFocused) Color.Transparent else ImaxColors.GlassBorder),
-        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp)
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-            modifier = Modifier.defaultMinSize(minHeight = 24.dp)
-        ) {
-            if (icon != null) {
-                Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-            }
-            Text(text = text, style = MaterialTheme.typography.labelLarge)
-        }
-    }
+        contentDescription = text
+    )
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -565,20 +515,16 @@ fun ErrorScreen(
             .background(ImaxColors.Background),
         contentAlignment = Alignment.Center
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = "⚠️",
-                style = MaterialTheme.typography.displayLarge
-            )
-            Spacer(modifier = Modifier.height(16.dp))
-            Text(
-                text = message,
-                style = MaterialTheme.typography.bodyLarge,
-                color = ImaxColors.TextSecondary
-            )
-            Spacer(modifier = Modifier.height(24.dp))
-            GradientButton(text = stringResource(R.string.retry), onClick = onRetry)
-        }
+        A2StatusSurface(
+            type = A2StatusType.Error,
+            title = stringResource(R.string.error_occurred),
+            message = message,
+            actionLabel = stringResource(R.string.retry),
+            onAction = onRetry,
+            modifier = Modifier
+                .fillMaxWidth(0.82f)
+                .widthIn(max = 560.dp)
+        )
     }
 }
 
@@ -593,18 +539,14 @@ fun EmptyScreen(
             .background(ImaxColors.Background),
         contentAlignment = Alignment.Center
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = "📭",
-                style = MaterialTheme.typography.displayLarge
-            )
-            Spacer(modifier = Modifier.height(16.dp))
-            Text(
-                text = message,
-                style = MaterialTheme.typography.bodyLarge,
-                color = ImaxColors.TextSecondary
-            )
-        }
+        A2StatusSurface(
+            type = A2StatusType.Empty,
+            title = stringResource(R.string.no_content),
+            message = message,
+            modifier = Modifier
+                .fillMaxWidth(0.82f)
+                .widthIn(max = 560.dp)
+        )
     }
 }
 
@@ -620,9 +562,15 @@ fun TvCategoryItem(
     modifier: Modifier = Modifier
 ) {
     var isFocused by remember { mutableStateOf(false) }
+    val dimens = LocalImaxDimens.current
+    val scale by animateFloatAsState(
+        targetValue = if (isFocused) A2Motion.FocusScale else 1f,
+        animationSpec = tween(A2Motion.StandardMillis),
+        label = "legacyTvCategoryScale"
+    )
     val bg = when {
-        isSelected -> ImaxColors.Primary.copy(alpha = 0.15f)
-        isFocused -> ImaxColors.SurfaceVariant
+        isFocused -> ImaxColors.SurfaceFocus
+        isSelected -> ImaxColors.SurfaceSelected
         else -> Color.Transparent
     }
 
@@ -631,7 +579,7 @@ fun TvCategoryItem(
         style = MaterialTheme.typography.titleSmall,
         color = when {
             isSelected && isFocused -> ImaxColors.TextPrimary
-            isSelected -> ImaxColors.Primary
+            isSelected -> ImaxColors.Secondary
             isFocused -> ImaxColors.TextPrimary
             else -> ImaxColors.TextSecondary
         },
@@ -639,17 +587,29 @@ fun TvCategoryItem(
         overflow = TextOverflow.Ellipsis,
         modifier = modifier
             .fillMaxWidth()
+            .heightIn(min = dimens.touchTargetMin)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                shadowElevation = if (isFocused) 20.dp.toPx() else 0f
+                ambientShadowColor = ImaxColors.FocusGlow
+                spotShadowColor = ImaxColors.FocusGlow
+            }
+            .clip(RoundedCornerShape(8.dp))
             .background(bg)
             .then(
                 if (isFocused) Modifier.border(
-                    width = 1.dp,
-                    color = ImaxColors.FocusBorder.copy(alpha = 0.5f),
+                    width = dimens.focusBorderWidth,
+                    color = ImaxColors.FocusBorder,
                     shape = RoundedCornerShape(8.dp)
                 ) else Modifier
             )
-            .clickable(onClick = onClick)
             .onFocusChanged { isFocused = it.isFocused }
-            .focusable()
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics {
+                role = Role.Button
+                selected = isSelected
+            }
             .padding(horizontal = 16.dp, vertical = 14.dp)
     )
 }
@@ -671,6 +631,7 @@ fun QuickCategoryBar(
     onBrowseAll: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val dimens = LocalImaxDimens.current
     val allLabel = stringResource(R.string.category_all)
     val quickList = buildList {
         add(allLabel)
@@ -687,18 +648,19 @@ fun QuickCategoryBar(
             val isAll = cat == allLabel
             val isSelected = if (isAll) selectedCategory == null else selectedCategory == cat
             FilterChip(
+                modifier = Modifier.heightIn(min = dimens.touchTargetMin),
                 selected = isSelected,
                 onClick = { onCategorySelected(if (isAll) null else cat) },
                 label = { Text(cat, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = ImaxColors.Primary.copy(alpha = 0.2f),
-                    selectedLabelColor = ImaxColors.Primary,
+                    selectedContainerColor = ImaxColors.SurfaceSelected,
+                    selectedLabelColor = ImaxColors.Secondary,
                     containerColor = ImaxColors.SurfaceVariant,
                     labelColor = ImaxColors.TextSecondary
                 ),
                 border = FilterChipDefaults.filterChipBorder(
                     borderColor = Color.Transparent,
-                    selectedBorderColor = ImaxColors.Primary.copy(alpha = 0.4f),
+                    selectedBorderColor = ImaxColors.SelectedBorder,
                     enabled = true,
                     selected = isSelected
                 )
@@ -708,6 +670,7 @@ fun QuickCategoryBar(
         // "Browse All" button
         item {
             AssistChip(
+                modifier = Modifier.heightIn(min = dimens.touchTargetMin),
                 onClick = onBrowseAll,
                 label = { Text(stringResource(R.string.action_browse_all)) },
                 leadingIcon = {
@@ -786,7 +749,11 @@ fun CategoryBottomSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(stringResource(R.string.action_browse_all), style = MaterialTheme.typography.headlineSmall, color = ImaxColors.TextPrimary)
-                Text("${categories.size} categories", style = MaterialTheme.typography.bodySmall, color = ImaxColors.TextTertiary)
+                Text(
+                    pluralStringResource(R.plurals.category_count, categories.size, categories.size),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ImaxColors.TextTertiary
+                )
             }
 
             // Search bar
@@ -794,12 +761,16 @@ fun CategoryBottomSheet(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                placeholder = { Text("Search categories…", color = ImaxColors.TextTertiary) },
+                placeholder = { Text(stringResource(R.string.category_search_hint), color = ImaxColors.TextTertiary) },
                 leadingIcon = { Icon(Icons.Filled.Search, null, tint = ImaxColors.TextTertiary) },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
                         IconButton(onClick = { searchQuery = "" }) {
-                            Icon(Icons.Filled.Close, null, tint = ImaxColors.TextTertiary)
+                            Icon(
+                                Icons.Filled.Close,
+                                stringResource(R.string.action_clear_search),
+                                tint = ImaxColors.TextTertiary
+                            )
                         }
                     }
                 },
@@ -848,7 +819,8 @@ fun CategoryBottomSheet(
 
                 if (filteredCategories.isEmpty()) {
                     item {
-                        Text("No categories match \"$searchQuery\"",
+                        Text(
+                            stringResource(R.string.category_no_matches, searchQuery),
                             style = MaterialTheme.typography.bodyMedium,
                             color = ImaxColors.TextTertiary,
                             modifier = Modifier.padding(20.dp)
@@ -865,7 +837,7 @@ fun CategoryBottomSheet(
                 ) {
                     Icon(Icons.Filled.ClearAll, null, tint = ImaxColors.Primary, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Clear Filter", color = ImaxColors.Primary)
+                    Text(stringResource(R.string.action_clear_filter), color = ImaxColors.Primary)
                 }
             }
         }
@@ -885,20 +857,20 @@ private fun CategorySheetItem(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .background(if (isSelected) ImaxColors.Primary.copy(alpha = 0.1f) else Color.Transparent)
+            .background(if (isSelected) ImaxColors.SurfaceSelected else Color.Transparent)
             .padding(horizontal = 20.dp, vertical = 14.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
             if (isSelected) {
-                Icon(Icons.Filled.Check, null, tint = ImaxColors.Primary, modifier = Modifier.size(18.dp))
+                Icon(Icons.Filled.Check, null, tint = ImaxColors.Secondary, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(12.dp))
             }
             Text(
                 text = name,
                 style = MaterialTheme.typography.bodyLarge,
-                color = if (isSelected) ImaxColors.Primary else ImaxColors.TextPrimary,
+                color = if (isSelected) ImaxColors.Secondary else ImaxColors.TextPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )

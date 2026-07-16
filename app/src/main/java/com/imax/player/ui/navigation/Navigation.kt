@@ -44,7 +44,17 @@ object Routes {
 
     fun detail(contentId: Long, contentType: String): String = "detail/$contentId/$contentType"
 
-    val MOBILE_MAIN_TABS = setOf(HOME, SEARCH, LIVE_TV, TV_GUIDE, MOVIES, SERIES, SETTINGS)
+    val MOBILE_MAIN_TABS = setOf(HOME, LIVE_TV, MOVIES, SERIES, FAVORITES)
+    val TABLET_MAIN_TABS = setOf(
+        HOME,
+        LIVE_TV,
+        MOVIES,
+        SERIES,
+        TV_GUIDE,
+        SEARCH,
+        FAVORITES,
+        SETTINGS
+    )
     val TV_TOP_LEVEL_DESTINATIONS = setOf(
         HOME,
         SEARCH,

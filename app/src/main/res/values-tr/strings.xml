@@ -263,4 +263,12 @@
     <string name="epg_current_program_format">Şu an: %1$s</string>
     <string name="epg_progress_percent_format">%1$s - %2$s • %3$d%% bitti</string>
     <string name="channel_number_hint">Kanal No</string>
+    <string name="category_search_hint">Kategorilerde ara…</string>
+    <string name="category_no_matches">“%1$s” aramasıyla eşleşen kategori yok</string>
+    <string name="action_clear_filter">Filtreyi Temizle</string>
+    <string name="action_clear_search">Aramayı Temizle</string>
+    <plurals name="category_count">
+        <item quantity="one">%1$d kategori</item>
+        <item quantity="other">%1$d kategori</item>
+    </plurals>
 </resources>
