@@ -311,6 +311,47 @@ class XtreamClient @Inject constructor(
         }
     }
 
+    suspend fun loadSeriesMetadata(
+        serverUrl: String,
+        username: String,
+        password: String,
+        seriesId: Int
+    ): XtreamVodMetadata? {
+        if (serverUrl.isBlank() || username.isBlank() || password.isBlank() || seriesId <= 0) return null
+        return try {
+            val detail = api.getSeriesInfo(
+                buildApiUrl(serverUrl),
+                username,
+                password,
+                seriesId = seriesId
+            ).info ?: return null
+            XtreamVodMetadata(
+                posterUrl = normalizeRemoteArtworkUrl(serverUrl, detail.cover),
+                backdropUrl = normalizeRemoteArtworkUrl(
+                    serverUrl,
+                    detail.backdropPath?.firstOrNull().orEmpty()
+                ),
+                plot = detail.plot,
+                cast = detail.cast,
+                director = detail.director,
+                genre = detail.genre,
+                releaseDate = detail.releaseDate,
+                duration = parseDurationMinutes(detail.episodeRunTime),
+                rating = detail.rating.toDoubleOrNull() ?: 0.0,
+                tmdbId = detail.tmdbId?.toIntOrNull() ?: 0
+            ).takeIf { metadata ->
+                metadata.posterUrl.isNotBlank() ||
+                    metadata.backdropUrl.isNotBlank() ||
+                    metadata.plot.isNotBlank() ||
+                    metadata.tmdbId > 0
+            }
+        } catch (error: Exception) {
+            error.rethrowIfCancellation()
+            logRequestFailure("Series metadata loading for series $seriesId", error)
+            null
+        }
+    }
+
     suspend fun loadLiveEpgPrograms(
         serverUrl: String,
         username: String,

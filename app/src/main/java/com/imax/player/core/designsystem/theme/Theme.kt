@@ -6,6 +6,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+
+internal const val A2_TV_REFERENCE_WIDTH_PX = 1920f
+
+/**
+ * The approved TV boards are authored on a 1920 px-wide canvas. Android TV commonly reports a
+ * 960 dp-wide logical viewport at 2x density, so applying the Figma numbers as ordinary dp values
+ * doubles every rail, card and type size. Normalize the TV composition to the reference canvas
+ * while still scaling proportionally on 720p and 4K displays.
+ */
+internal fun a2TvDesignDensity(
+    systemScreenWidthDp: Int,
+    systemDensity: Float
+): Float = ((systemScreenWidthDp * systemDensity) / A2_TV_REFERENCE_WIDTH_PX)
+    .coerceIn(0.5f, 4f)
 
 private val ImaxDarkColorScheme = darkColorScheme(
     primary = ImaxColors.Primary,
@@ -37,6 +53,7 @@ fun ImaxTheme(
     content: @Composable () -> Unit
 ) {
     val config = LocalConfiguration.current
+    val systemDensity = LocalDensity.current
     val platformTheme = remember(isTv, config.smallestScreenWidthDp) {
         when {
             isTv -> TvDimens to TvImaxTypography
@@ -44,8 +61,29 @@ fun ImaxTheme(
             else -> MobileDimens to MobileImaxTypography
         }
     }
+    val contentDensity = remember(
+        isTv,
+        config.screenWidthDp,
+        systemDensity.density,
+        systemDensity.fontScale
+    ) {
+        if (isTv) {
+            Density(
+                density = a2TvDesignDensity(
+                    systemScreenWidthDp = config.screenWidthDp,
+                    systemDensity = systemDensity.density
+                ),
+                fontScale = systemDensity.fontScale
+            )
+        } else {
+            systemDensity
+        }
+    }
 
-    CompositionLocalProvider(LocalImaxDimens provides platformTheme.first) {
+    CompositionLocalProvider(
+        LocalImaxDimens provides platformTheme.first,
+        LocalDensity provides contentDensity
+    ) {
         MaterialTheme(
             colorScheme = ImaxDarkColorScheme,
             typography = platformTheme.second,

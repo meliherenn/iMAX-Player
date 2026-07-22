@@ -39,15 +39,25 @@ class XmltvParser @Inject constructor() {
     suspend fun parse(
         inputStream: InputStream,
         channelIdMap: Map<String, String>? = null
-    ): List<EpgProgramEntity> {
+    ): List<EpgProgramEntity> = parseDocument(inputStream, channelIdMap).programs
+
+    /**
+     * Parses programs together with the optional artwork declared on XMLTV <channel> nodes.
+     * Keeping this separate from programme artwork lets repositories fill missing station
+     * logos from the user's own EPG source without changing the long-standing [parse] API.
+     */
+    suspend fun parseDocument(
+        inputStream: InputStream,
+        channelIdMap: Map<String, String>? = null
+    ): XmltvParseResult {
         return withContext(Dispatchers.IO) {
-            val result: List<EpgProgramEntity> = try {
+            val result = try {
                 parseInternal(inputStream, channelIdMap)
             } catch (e: Exception) {
                 e.rethrowIfCancellation()
                 // Provider XML can be embedded in parser exception messages.
                 Timber.e("XMLTV parse failed: %s", e.javaClass.simpleName)
-                emptyList()
+                XmltvParseResult()
             }
             try { inputStream.close() } catch (_: Exception) {}
             result
@@ -57,9 +67,10 @@ class XmltvParser @Inject constructor() {
     private fun parseInternal(
         inputStream: InputStream,
         channelIdMap: Map<String, String>?
-    ): List<EpgProgramEntity> {
+    ): XmltvParseResult {
         val programBuilders = mutableListOf<ProgramBuilder>()
         val channelDisplayNames = linkedMapOf<String, MutableList<String>>()
+        val channelIcons = linkedMapOf<String, String>()
         val factory = SAXParserFactory.newInstance().apply {
             isNamespaceAware = false
             disableFeature("http://xml.org/sax/features/external-general-entities")
@@ -111,7 +122,16 @@ class XmltvParser @Inject constructor() {
                         textBuffer.setLength(0)
                     }
 
-                    "icon" -> currentProgram?.iconUrl = attributes.getValue("src").orEmpty()
+                    "icon" -> {
+                        val iconUrl = attributes.getValue("src").orEmpty().trim()
+                        if (currentProgram != null) {
+                            currentProgram?.iconUrl = iconUrl
+                        } else if (iconUrl.isNotBlank()) {
+                            currentChannelId
+                                ?.takeIf(String::isNotBlank)
+                                ?.let { id -> channelIcons.putIfAbsent(id, iconUrl) }
+                        }
+                    }
                 }
             }
 
@@ -163,8 +183,24 @@ class XmltvParser @Inject constructor() {
                 ?.let { builder.build(it) }
         }
 
-        Timber.d("XMLTV parsed ${programs.size} programs")
-        return programs
+        val resolvedChannelIcons = linkedMapOf<String, String>()
+        channelIcons.forEach { (xmlChannelId, iconUrl) ->
+            val resolvedChannelId = resolveEpgChannelId(
+                xmlChannelId = xmlChannelId,
+                displayNames = channelDisplayNames[xmlChannelId].orEmpty(),
+                channelIdMap = channelIdMap
+            )
+            if (resolvedChannelId.isNotBlank()) {
+                resolvedChannelIcons.putIfAbsent(resolvedChannelId, iconUrl)
+            }
+        }
+
+        Timber.d(
+            "XMLTV parsed %d programs and %d channel icons",
+            programs.size,
+            resolvedChannelIcons.size
+        )
+        return XmltvParseResult(programs, resolvedChannelIcons)
     }
 
     private fun SAXParserFactory.disableFeature(feature: String) {
@@ -227,6 +263,11 @@ class XmltvParser @Inject constructor() {
         }
     }
 }
+
+data class XmltvParseResult(
+    val programs: List<EpgProgramEntity> = emptyList(),
+    val channelIcons: Map<String, String> = emptyMap()
+)
 
 /**
  * Data class for EPG program used in the UI (not the Room entity).

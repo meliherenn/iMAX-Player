@@ -77,7 +77,9 @@ fun A2PlayerControlButton(
         contentDescription = contentDescription,
         onClick = onClick,
         modifier = modifier,
-        variant = if (primary) A2ActionVariant.Primary else A2ActionVariant.Ghost,
+        // Figma player controls always use the cinematic card surface. `primary` is retained as a
+        // compatibility hook for call sites that intentionally request the red semantic action.
+        variant = if (primary) A2ActionVariant.Primary else A2ActionVariant.Secondary,
         enabled = enabled,
         selected = selected,
         stateDescription = stateDescription,

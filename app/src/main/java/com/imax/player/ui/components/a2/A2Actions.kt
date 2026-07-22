@@ -138,7 +138,7 @@ private fun A2ActionButtonImpl(
         targetValue = when {
             focused -> ImaxColors.FocusBorder
             selected -> ImaxColors.SelectedBorder
-            variant == A2ActionVariant.Secondary -> ImaxColors.CardBorder
+            variant == A2ActionVariant.Secondary -> ImaxColors.Secondary
             variant == A2ActionVariant.Ghost -> ImaxColors.GlassBorder
             variant == A2ActionVariant.Destructive -> ImaxColors.Error.copy(alpha = 0.72f)
             else -> Color.Transparent
@@ -151,6 +151,7 @@ private fun A2ActionButtonImpl(
             focused -> dimens.focusBorderWidth
             selected -> 2.dp
             variant == A2ActionVariant.Primary -> 0.dp
+            variant == A2ActionVariant.Secondary -> 2.dp
             else -> 1.dp
         },
         animationSpec = tween(A2Motion.FastMillis),

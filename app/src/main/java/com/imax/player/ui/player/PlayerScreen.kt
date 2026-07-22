@@ -57,10 +57,15 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.imax.player.core.common.StringUtils
+import com.imax.player.core.designsystem.theme.A2Shape
+import com.imax.player.core.designsystem.theme.A2Spacing
 import com.imax.player.core.designsystem.theme.ImaxColors
 import com.imax.player.core.designsystem.theme.LocalImaxDimens
 import com.imax.player.core.model.*
 import com.imax.player.core.player.*
+import com.imax.player.ui.components.a2.A2ActionVariant
+import com.imax.player.ui.components.a2.A2IconButton
+import com.imax.player.ui.components.a2.A2PlayerControlButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
@@ -98,6 +103,7 @@ fun PlayerScreen(
     var scrubPosition by remember { mutableLongStateOf(0L) }
     var pendingSeekPosition by remember { mutableStateOf<Long?>(null) }
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var playerSettingsInitialSection by remember { mutableStateOf<String?>(null) }
     var showChannelSheet by remember { mutableStateOf(false) }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
     // Screen lock — mobile only
@@ -126,6 +132,22 @@ fun PlayerScreen(
     val displayTitle = session.title.ifBlank { title }
     val isLivePlayback = contentType == ContentType.LIVE.name || session.currentChannel != null
     val isSeriesPlayback = contentType == ContentType.SERIES.name || session.currentEpisode != null
+    val liveLabel = stringResource(R.string.player_content_live)
+    val overlaySubtitle = when {
+        isLivePlayback -> listOfNotNull(
+            session.currentChannel?.groupTitle?.takeIf { it.isNotBlank() },
+            session.liveGroup.takeIf { it.isNotBlank() },
+            liveLabel
+        ).distinct().joinToString(" • ")
+        isSeriesPlayback && session.currentEpisode != null -> episodeLabel(session.currentEpisode!!)
+        else -> listOfNotNull(
+            videoResolutionBadge(playerState.videoWidth, playerState.videoHeight)
+                .ifBlank { playerState.currentVideoResolution }
+                .takeIf { it.isNotBlank() },
+            playerState.currentVideoCodec.takeIf { it.isNotBlank() },
+            playerState.currentVideoFps.takeIf { it.isNotBlank() }
+        ).joinToString(" • ")
+    }
     val isChannelSwitching = liveChannelSwitch.isSwitching
     val liveChannelAnchorId = liveChannelSwitch.targetChannelId ?: session.currentChannel?.id ?: contentId
     val previousLiveChannel = remember(session.availableChannels, liveChannelAnchorId) {
@@ -549,7 +571,7 @@ fun PlayerScreen(
                 ) {
                     Icon(
                         Icons.Filled.Bedtime,
-                        contentDescription = "Uyku Zamanlayıcı",
+                        contentDescription = stringResource(R.string.player_sleep_timer),
                         tint = if (sleepTimerState.isLastMinute) Color.Black else Color.White,
                         modifier = Modifier.size(14.dp)
                     )
@@ -614,7 +636,7 @@ fun PlayerScreen(
                                 1.dp, Color.White.copy(alpha = 0.4f)
                             )
                         ) {
-                            Text("Şimdi Dene")
+                            Text(stringResource(R.string.player_retry_now))
                         }
                     } else {
                         // Manual retry controls
@@ -625,7 +647,10 @@ fun PlayerScreen(
                             modifier = Modifier.size(44.dp)
                         )
                         val displayError = retryState.userMessage
-                            .ifBlank { playerState.errorMessage ?: "Oynatma hatası" }
+                            .ifBlank {
+                                playerState.errorMessage
+                                    ?: stringResource(R.string.player_state_error)
+                            }
                         Text(
                             text = displayError,
                             color = Color.White,
@@ -662,7 +687,7 @@ fun PlayerScreen(
                     CircularProgressIndicator(color = ImaxColors.Primary, modifier = Modifier.size(40.dp))
                     Spacer(modifier = Modifier.height(16.dp))
                     Text(
-                        text = "Switching channel",
+                        text = stringResource(R.string.player_switching_channel),
                         style = MaterialTheme.typography.bodyLarge,
                         color = Color.White
                     )
@@ -741,9 +766,109 @@ fun PlayerScreen(
             }
         }
 
-        // Controls overlay — hidden in PiP mode
+        // A2 touch overlay — Mobile and Tablet share behavior but use native Figma geometry.
         AnimatedVisibility(
-            visible = controlsVisible && !isPipMode && (!isChannelSwitching || isLivePlayback),
+            visible = controlsVisible && !isTv && !isPipMode &&
+                (!isChannelSwitching || isLivePlayback),
+            enter = fadeIn(tween(200)),
+            exit = fadeOut(tween(300))
+        ) {
+            val displayedPosition = if (isScrubbing || pendingSeekPosition != null) {
+                scrubPosition
+            } else {
+                playerState.currentPosition
+            }.coerceIn(0L, playerState.duration.coerceAtLeast(0L))
+
+            A2TouchPlaybackOverlay(
+                title = displayTitle,
+                subtitle = overlaySubtitle,
+                isLivePlayback = isLivePlayback,
+                isSeriesPlayback = isSeriesPlayback,
+                playerState = playerState,
+                seekBackwardSeconds = (settings.seekBackwardMs / 1_000L).coerceAtLeast(1L),
+                seekForwardSeconds = (settings.seekForwardMs / 1_000L).coerceAtLeast(1L),
+                currentEpgProgram = currentEpgProgram,
+                nextEpgProgram = nextEpgProgram,
+                positionMillis = displayedPosition,
+                previousContentEnabled = when {
+                    isLivePlayback -> previousLiveChannel != null
+                    isSeriesPlayback -> session.previousEpisode != null
+                    else -> false
+                },
+                nextContentEnabled = when {
+                    isLivePlayback -> nextLiveChannel != null
+                    isSeriesPlayback -> session.nextEpisode != null
+                    else -> false
+                },
+                onBack = { viewModel.exitPlayer(onBack) },
+                onPreviousContent = {
+                    when {
+                        isLivePlayback -> viewModel.playPreviousChannel()
+                        isSeriesPlayback -> viewModel.playPreviousEpisode()
+                    }
+                },
+                onSeekBackward = { viewModel.seekBackward() },
+                onPlayPause = { viewModel.togglePlayPause() },
+                onSeekForward = { viewModel.seekForward() },
+                onNextContent = {
+                    when {
+                        isLivePlayback -> viewModel.playNextChannel()
+                        isSeriesPlayback -> viewModel.playNextEpisode()
+                    }
+                },
+                onScrub = { target ->
+                    isScrubbing = true
+                    pendingSeekPosition = null
+                    scrubPosition = target.coerceIn(0L, playerState.duration)
+                },
+                onScrubFinished = {
+                    if (isScrubbing) {
+                        val target = scrubPosition.coerceIn(0L, playerState.duration)
+                        isScrubbing = false
+                        pendingSeekPosition = target
+                        viewModel.seekTo(target)
+                    }
+                },
+                onGoLive = {
+                    if (playerState.duration > 0L && playerState.isSeekable) {
+                        viewModel.seekTo(playerState.duration)
+                    }
+                },
+                onOpenAudio = {
+                    playerSettingsInitialSection = "audio"
+                    showSettingsSheet = true
+                },
+                onOpenSubtitles = {
+                    playerSettingsInitialSection = "subtitle"
+                    showSettingsSheet = true
+                },
+                onOpenQuality = {
+                    playerSettingsInitialSection = "quality"
+                    showSettingsSheet = true
+                },
+                onOpenAspectRatio = {
+                    playerSettingsInitialSection = "aspect"
+                    showSettingsSheet = true
+                },
+                onOpenSpeed = {
+                    playerSettingsInitialSection = "speed"
+                    showSettingsSheet = true
+                },
+                onOpenOptions = {
+                    playerSettingsInitialSection = null
+                    showSettingsSheet = true
+                },
+                onLock = {
+                    isScreenLocked = true
+                    controlsVisible = false
+                }
+            )
+        }
+
+        // Compatibility overlay for legacy callers that still route TV through PlayerScreen.
+        AnimatedVisibility(
+            visible = controlsVisible && isTv && !isPipMode &&
+                (!isChannelSwitching || isLivePlayback),
             enter = fadeIn(tween(200)),
             exit = fadeOut(tween(300))
         ) {
@@ -761,7 +886,7 @@ fun PlayerScreen(
                         .statusBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    PlayerControlButton(icon = Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back",
+                    PlayerControlButton(icon = Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.player_back),
                         onClick = { viewModel.exitPlayer(onBack) })
                     Spacer(modifier = Modifier.width(12.dp))
                     Text(displayTitle, style = MaterialTheme.typography.titleLarge, color = Color.White,
@@ -813,7 +938,10 @@ fun PlayerScreen(
                             )
                         )
                     } else {
-                        PlayerControlButton(icon = Icons.Filled.Replay10, contentDescription = "Rewind",
+                        PlayerControlButton(icon = Icons.Filled.Replay10, contentDescription = stringResource(
+                            R.string.seek_backward_short,
+                            (settings.seekBackwardMs / 1_000L).coerceAtLeast(1L)
+                        ),
                             size = if (isTv) 48.dp else 40.dp,
                             onClick = { viewModel.seekBackward() })
                     }
@@ -844,7 +972,10 @@ fun PlayerScreen(
                             )
                         )
                     } else {
-                        PlayerControlButton(icon = Icons.Filled.Forward10, contentDescription = "Forward",
+                        PlayerControlButton(icon = Icons.Filled.Forward10, contentDescription = stringResource(
+                            R.string.seek_forward_short,
+                            (settings.seekForwardMs / 1_000L).coerceAtLeast(1L)
+                        ),
                             size = if (isTv) 48.dp else 40.dp,
                             onClick = { viewModel.seekForward() })
                     }
@@ -923,7 +1054,7 @@ fun PlayerScreen(
                         // Speed button
                         PlayerControlButton(
                             icon = Icons.Filled.Speed,
-                            contentDescription = "Speed",
+                            contentDescription = stringResource(R.string.setting_playback_speed),
                             label = "${playerState.playbackSpeed}x",
                             onClick = { /* handled in settings sheet */ showSettingsSheet = true }
                         )
@@ -955,7 +1086,7 @@ fun PlayerScreen(
                         if (!isTv) {
                             PlayerControlButton(
                                 icon = Icons.Filled.Bedtime,
-                                contentDescription = "Uyku Zamanlayıcı",
+                                contentDescription = stringResource(R.string.player_sleep_timer),
                                 label = if (sleepTimerState.isActive) sleepTimerState.remainingFormatted else null,
                                 onClick = { showSleepTimerSheet = true }
                             )
@@ -966,7 +1097,7 @@ fun PlayerScreen(
                         if (!isTv) {
                             PlayerControlButton(
                                 icon = Icons.Filled.Lock,
-                                contentDescription = "Ekranı Kilitle",
+                                contentDescription = stringResource(R.string.player_lock_screen),
                                 onClick = {
                                     isScreenLocked = true
                                     controlsVisible = false
@@ -978,7 +1109,7 @@ fun PlayerScreen(
                         // Settings button (opens bottom sheet)
                         PlayerControlButton(
                             icon = Icons.Filled.Settings,
-                            contentDescription = "Settings",
+                            contentDescription = stringResource(R.string.nav_settings),
                             onClick = { showSettingsSheet = true }
                         )
                     }
@@ -1024,12 +1155,12 @@ fun PlayerScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Filled.LockOpen,
-                        contentDescription = "Kilidi Aç",
+                        contentDescription = stringResource(R.string.player_unlock_screen),
                         tint = Color.White,
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "Kilidi Aç",
+                        text = stringResource(R.string.player_unlock_screen),
                         color = Color.White,
                         style = MaterialTheme.typography.labelMedium
                     )
@@ -1056,7 +1187,7 @@ fun PlayerScreen(
                 ) {
                     Icon(Icons.Filled.Bedtime, contentDescription = null, tint = ImaxColors.Primary)
                     Text(
-                        "Uyku Zamanlayıcı",
+                        stringResource(R.string.player_sleep_timer),
                         style = MaterialTheme.typography.titleMedium,
                         color = ImaxColors.TextPrimary
                     )
@@ -1069,7 +1200,7 @@ fun PlayerScreen(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
                             .background(
-                                if (isSelected) ImaxColors.Primary.copy(alpha = 0.15f)
+                                if (isSelected) ImaxColors.SurfaceSelected
                                 else Color.Transparent
                             )
                             .clickable {
@@ -1081,15 +1212,15 @@ fun PlayerScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            "$minutes dakika",
+                            stringResource(R.string.player_minutes, minutes),
                             style = MaterialTheme.typography.bodyLarge,
-                            color = if (isSelected) ImaxColors.Primary else ImaxColors.TextPrimary
+                            color = if (isSelected) ImaxColors.Secondary else ImaxColors.TextPrimary
                         )
                         if (isSelected) {
                             Text(
                                 sleepTimerState.remainingFormatted,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = ImaxColors.Primary
+                                color = ImaxColors.Secondary
                             )
                         }
                     }
@@ -1111,7 +1242,11 @@ fun PlayerScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Icon(Icons.Filled.TimerOff, contentDescription = null, tint = ImaxColors.Error, modifier = Modifier.size(20.dp))
-                        Text("Zamanlayıcıyı İptal Et", style = MaterialTheme.typography.bodyLarge, color = ImaxColors.Error)
+                        Text(
+                            stringResource(R.string.player_cancel_sleep_timer),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = ImaxColors.Error
+                        )
                     }
                 }
             }
@@ -1138,7 +1273,31 @@ fun PlayerScreen(
             playerState = playerState,
             diagnostics = diagnostics,
             isTv = isTv,
-            onDismiss = { showSettingsSheet = false },
+            initialSection = playerSettingsInitialSection,
+            isLivePlayback = isLivePlayback,
+            sleepTimerRemaining = sleepTimerState.remainingFormatted.takeIf {
+                sleepTimerState.isActive
+            },
+            onDismiss = {
+                showSettingsSheet = false
+                playerSettingsInitialSection = null
+            },
+            onOpenChannels = {
+                showSettingsSheet = false
+                playerSettingsInitialSection = null
+                showChannelSheet = true
+            },
+            onOpenSleepTimer = {
+                showSettingsSheet = false
+                playerSettingsInitialSection = null
+                showSleepTimerSheet = true
+            },
+            onLockScreen = {
+                showSettingsSheet = false
+                playerSettingsInitialSection = null
+                isScreenLocked = true
+                controlsVisible = false
+            },
             onSetAspectRatio = { viewModel.setAspectRatio(it) },
             onSetSpeed = { viewModel.setSpeed(it) },
             onSetQualityMode = { viewModel.setVideoQualityMode(it) },
@@ -1151,6 +1310,459 @@ fun PlayerScreen(
                 Toast.makeText(context, context.getString(R.string.playback_diagnostics_copied), Toast.LENGTH_SHORT).show()
             }
         )
+    }
+}
+
+/**
+ * A2 touch player chrome shared by Mobile and Tablet. Playback state and commands stay owned by
+ * [PlayerViewModel]; this composable only maps the approved Figma geometry to callbacks.
+ */
+@Composable
+private fun A2TouchPlaybackOverlay(
+    title: String,
+    subtitle: String,
+    isLivePlayback: Boolean,
+    isSeriesPlayback: Boolean,
+    playerState: PlayerState,
+    seekBackwardSeconds: Long,
+    seekForwardSeconds: Long,
+    currentEpgProgram: com.imax.player.data.parser.EpgProgram?,
+    nextEpgProgram: com.imax.player.data.parser.EpgProgram?,
+    positionMillis: Long,
+    previousContentEnabled: Boolean,
+    nextContentEnabled: Boolean,
+    onBack: () -> Unit,
+    onPreviousContent: () -> Unit,
+    onSeekBackward: () -> Unit,
+    onPlayPause: () -> Unit,
+    onSeekForward: () -> Unit,
+    onNextContent: () -> Unit,
+    onScrub: (Long) -> Unit,
+    onScrubFinished: () -> Unit,
+    onGoLive: () -> Unit,
+    onOpenAudio: () -> Unit,
+    onOpenSubtitles: () -> Unit,
+    onOpenQuality: () -> Unit,
+    onOpenAspectRatio: () -> Unit,
+    onOpenSpeed: () -> Unit,
+    onOpenOptions: () -> Unit,
+    onLock: () -> Unit
+) {
+    val dimens = LocalImaxDimens.current
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        ImaxColors.Background.copy(alpha = 0.94f),
+                        Color.Transparent,
+                        Color.Transparent,
+                        ImaxColors.Background.copy(alpha = 0.98f)
+                    )
+                )
+            )
+    ) {
+        val isTablet = maxWidth >= 600.dp
+        val edgePadding = if (isTablet) 32.dp else 16.dp
+
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(start = edgePadding, end = edgePadding, top = if (isTablet) 16.dp else 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            A2IconButton(
+                icon = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = stringResource(R.string.player_back),
+                onClick = onBack,
+                variant = A2ActionVariant.Ghost,
+                size = 48.dp,
+                iconSize = if (isTablet) 32.dp else 28.dp
+            )
+            Spacer(Modifier.width(if (isTablet) 12.dp else 4.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = ImaxColors.TextPrimary,
+                    style = if (isTablet) MaterialTheme.typography.headlineSmall else
+                        MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        text = subtitle,
+                        color = if (isLivePlayback) ImaxColors.Primary else ImaxColors.TextSecondary,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(
+                    if (isTablet) Color.Transparent else ImaxColors.Background.copy(alpha = 0.96f)
+                )
+                .navigationBarsPadding()
+                .padding(
+                    horizontal = edgePadding,
+                    vertical = if (isTablet) 20.dp else 12.dp
+                ),
+            verticalArrangement = Arrangement.spacedBy(if (isTablet) 16.dp else 8.dp)
+        ) {
+            if (isLivePlayback && currentEpgProgram != null) {
+                EpgMiniStrip(
+                    currentProgram = currentEpgProgram,
+                    nextProgram = nextEpgProgram
+                )
+            }
+
+            val mediaDuration = playerState.duration.coerceAtLeast(0L)
+            val epgDuration = currentEpgProgram?.durationMs?.coerceAtLeast(0L) ?: 0L
+            val timelineDuration = mediaDuration.takeIf { it > 0L } ?: epgDuration
+            val timelinePosition = if (mediaDuration > 0L) {
+                positionMillis.coerceIn(0L, mediaDuration)
+            } else {
+                currentEpgProgram?.let { program ->
+                    (System.currentTimeMillis() - program.startTime).coerceIn(0L, epgDuration)
+                } ?: 0L
+            }
+            val canScrub = mediaDuration > 0L && playerState.isSeekable
+
+            if (timelineDuration > 0L) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(A2Spacing.sm)
+                ) {
+                    A2TouchPlayerTimeline(
+                        positionMillis = timelinePosition,
+                        durationMillis = timelineDuration,
+                        bufferedPositionMillis = playerState.bufferedPosition,
+                        enabled = canScrub,
+                        tablet = isTablet,
+                        onScrub = onScrub,
+                        onScrubFinished = onScrubFinished,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (isLivePlayback && canScrub) {
+                        A2CompactPlayerAction(
+                            icon = Icons.Filled.KeyboardDoubleArrowRight,
+                            label = stringResource(R.string.player_go_live),
+                            onClick = onGoLive,
+                            tablet = isTablet
+                        )
+                    } else if (isTablet) {
+                        Spacer(Modifier.weight(0.32f))
+                    }
+                }
+            }
+
+            if (isTablet) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    A2TouchTransportRow(
+                        isLivePlayback = isLivePlayback,
+                        isSeriesPlayback = isSeriesPlayback,
+                        isPlaying = playerState.isPlaying,
+                        seekable = playerState.isSeekable,
+                        previousContentEnabled = previousContentEnabled,
+                        nextContentEnabled = nextContentEnabled,
+                        seekBackwardSeconds = seekBackwardSeconds,
+                        seekForwardSeconds = seekForwardSeconds,
+                        onPreviousContent = onPreviousContent,
+                        onSeekBackward = onSeekBackward,
+                        onPlayPause = onPlayPause,
+                        onSeekForward = onSeekForward,
+                        onNextContent = onNextContent
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(A2Spacing.sm)) {
+                        A2PlayerControlButton(
+                            Icons.Filled.Audiotrack,
+                            stringResource(R.string.setting_audio_track),
+                            onOpenAudio
+                        )
+                        A2PlayerControlButton(
+                            Icons.Filled.Subtitles,
+                            stringResource(R.string.setting_subtitles),
+                            onOpenSubtitles
+                        )
+                        A2PlayerControlButton(
+                            Icons.Filled.HighQuality,
+                            stringResource(R.string.setting_video_quality),
+                            onOpenQuality
+                        )
+                        A2PlayerControlButton(
+                            Icons.Filled.AspectRatio,
+                            stringResource(R.string.setting_display_mode),
+                            onOpenAspectRatio
+                        )
+                        A2PlayerControlButton(
+                            Icons.Filled.Speed,
+                            stringResource(R.string.setting_playback_speed),
+                            onOpenSpeed
+                        )
+                        A2PlayerControlButton(
+                            Icons.Filled.Lock,
+                            stringResource(R.string.player_lock_screen),
+                            onLock
+                        )
+                    }
+                }
+            } else {
+                A2TouchTransportRow(
+                    isLivePlayback = isLivePlayback,
+                    isSeriesPlayback = isSeriesPlayback,
+                    isPlaying = playerState.isPlaying,
+                    seekable = playerState.isSeekable,
+                    previousContentEnabled = previousContentEnabled,
+                    nextContentEnabled = nextContentEnabled,
+                    seekBackwardSeconds = seekBackwardSeconds,
+                    seekForwardSeconds = seekForwardSeconds,
+                    onPreviousContent = onPreviousContent,
+                    onSeekBackward = onSeekBackward,
+                    onPlayPause = onPlayPause,
+                    onSeekForward = onSeekForward,
+                    onNextContent = onNextContent
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(
+                        A2Spacing.sm,
+                        Alignment.CenterHorizontally
+                    )
+                ) {
+                    A2PlayerControlButton(
+                        Icons.Filled.Audiotrack,
+                        stringResource(R.string.setting_audio_track),
+                        onOpenAudio
+                    )
+                    A2PlayerControlButton(
+                        Icons.Filled.Subtitles,
+                        stringResource(R.string.setting_subtitles),
+                        onOpenSubtitles
+                    )
+                    A2PlayerControlButton(
+                        Icons.Filled.HighQuality,
+                        stringResource(R.string.setting_video_quality),
+                        onOpenQuality
+                    )
+                    A2PlayerControlButton(
+                        Icons.Filled.Tune,
+                        stringResource(R.string.player_options),
+                        onOpenOptions
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun A2TouchTransportRow(
+    isLivePlayback: Boolean,
+    isSeriesPlayback: Boolean,
+    isPlaying: Boolean,
+    seekable: Boolean,
+    previousContentEnabled: Boolean,
+    nextContentEnabled: Boolean,
+    seekBackwardSeconds: Long,
+    seekForwardSeconds: Long,
+    onPreviousContent: () -> Unit,
+    onSeekBackward: () -> Unit,
+    onPlayPause: () -> Unit,
+    onSeekForward: () -> Unit,
+    onNextContent: () -> Unit
+) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(A2Spacing.sm),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        A2PlayerControlButton(
+            icon = Icons.Filled.SkipPrevious,
+            contentDescription = stringResource(
+                if (isLivePlayback) R.string.previous_channel else R.string.previous_episode
+            ),
+            onClick = onPreviousContent,
+            enabled = previousContentEnabled && (isLivePlayback || isSeriesPlayback)
+        )
+        A2PlayerControlButton(
+            icon = Icons.Filled.Replay10,
+            contentDescription = stringResource(R.string.seek_backward_short, seekBackwardSeconds),
+            onClick = onSeekBackward,
+            enabled = seekable
+        )
+        A2PlayerControlButton(
+            icon = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+            contentDescription = stringResource(
+                if (isPlaying) R.string.action_pause else R.string.action_play
+            ),
+            onClick = onPlayPause,
+            stateDescription = stringResource(
+                if (isPlaying) R.string.player_playing_feedback else R.string.player_paused_feedback
+            )
+        )
+        A2PlayerControlButton(
+            icon = Icons.Filled.Forward10,
+            contentDescription = stringResource(R.string.seek_forward_short, seekForwardSeconds),
+            onClick = onSeekForward,
+            enabled = seekable
+        )
+        A2PlayerControlButton(
+            icon = Icons.Filled.SkipNext,
+            contentDescription = stringResource(
+                if (isLivePlayback) R.string.next_channel else R.string.next_episode
+            ),
+            onClick = onNextContent,
+            enabled = nextContentEnabled && (isLivePlayback || isSeriesPlayback)
+        )
+    }
+}
+
+@Composable
+private fun A2TouchPlayerTimeline(
+    positionMillis: Long,
+    durationMillis: Long,
+    bufferedPositionMillis: Long,
+    enabled: Boolean,
+    tablet: Boolean,
+    onScrub: (Long) -> Unit,
+    onScrubFinished: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val safeDuration = durationMillis.coerceAtLeast(1L)
+    val safePosition = positionMillis.coerceIn(0L, safeDuration)
+    val playedFraction = (safePosition.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+    val bufferedFraction = (bufferedPositionMillis.toFloat() / safeDuration.toFloat())
+        .coerceIn(playedFraction, 1f)
+    val trackHeight = if (tablet) 6.dp else 4.dp
+    val touchHeight = if (tablet) 34.dp else 28.dp
+
+    Column(
+        modifier = modifier.height(if (tablet) 64.dp else 48.dp),
+        verticalArrangement = Arrangement.Center
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(touchHeight),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(trackHeight)
+                    .clip(A2Shape.full)
+                    .background(ImaxColors.CardBorder)
+            )
+            if (bufferedFraction > 0f) {
+                Box(
+                    Modifier
+                        .width(maxWidth * bufferedFraction)
+                        .height(trackHeight)
+                        .clip(A2Shape.full)
+                        .background(ImaxColors.TextTertiary.copy(alpha = 0.38f))
+                )
+            }
+            if (playedFraction > 0f) {
+                Box(
+                    Modifier
+                        .width(maxWidth * playedFraction)
+                        .height(trackHeight)
+                        .clip(A2Shape.full)
+                        .background(ImaxColors.Primary)
+                )
+                Box(
+                    Modifier
+                        .offset(x = (maxWidth - 4.dp) * playedFraction)
+                        .width(4.dp)
+                        .height(trackHeight)
+                        .background(ImaxColors.TextPrimary)
+                )
+            }
+            Slider(
+                value = playedFraction,
+                onValueChange = { fraction ->
+                    onScrub((safeDuration * fraction.coerceIn(0f, 1f)).toLong())
+                },
+                onValueChangeFinished = onScrubFinished,
+                enabled = enabled,
+                valueRange = 0f..1f,
+                colors = SliderDefaults.colors(
+                    thumbColor = Color.Transparent,
+                    activeTrackColor = Color.Transparent,
+                    inactiveTrackColor = Color.Transparent,
+                    disabledThumbColor = Color.Transparent,
+                    disabledActiveTrackColor = Color.Transparent,
+                    disabledInactiveTrackColor = Color.Transparent
+                ),
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                StringUtils.formatDuration(safePosition),
+                style = MaterialTheme.typography.bodySmall,
+                color = ImaxColors.TextSecondary
+            )
+            Text(
+                StringUtils.formatDuration(safeDuration),
+                style = MaterialTheme.typography.bodySmall,
+                color = ImaxColors.TextSecondary
+            )
+        }
+    }
+}
+
+@Composable
+private fun A2CompactPlayerAction(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    tablet: Boolean
+) {
+    Surface(
+        modifier = Modifier
+            .defaultMinSize(minHeight = 48.dp)
+            .clickable(onClick = onClick),
+        shape = A2Shape.medium,
+        color = ImaxColors.SurfaceElevated,
+        border = BorderStroke(1.dp, ImaxColors.CardBorder)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = if (tablet) 16.dp else 8.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (tablet) 8.dp else 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = ImaxColors.TextPrimary,
+                modifier = Modifier.size(if (tablet) 28.dp else 20.dp)
+            )
+            Text(
+                text = label,
+                color = ImaxColors.TextPrimary,
+                style = if (tablet) MaterialTheme.typography.labelLarge else
+                    MaterialTheme.typography.labelSmall,
+                maxLines = 1
+            )
+        }
     }
 }
 
@@ -1176,7 +1788,7 @@ fun EpgMiniStrip(
                 color = ImaxColors.Primary.copy(alpha = 0.85f),
                 modifier = Modifier.padding(end = 6.dp)
             ) {
-                Text("CANLI", style = MaterialTheme.typography.labelSmall, color = Color.White,
+                Text(stringResource(R.string.player_content_live), style = MaterialTheme.typography.labelSmall, color = Color.White,
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp))
             }
             Text(text = currentProgram.title, style = MaterialTheme.typography.labelMedium,
@@ -1195,7 +1807,7 @@ fun EpgMiniStrip(
         )
         nextProgram?.let { next ->
             Spacer(Modifier.height(2.dp))
-            Text(text = "Sonraki: ${next.title}", style = MaterialTheme.typography.labelSmall,
+            Text(text = stringResource(R.string.player_next_program, next.title), style = MaterialTheme.typography.labelSmall,
                 color = Color.White.copy(alpha = 0.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
@@ -1271,13 +1883,56 @@ private fun ChannelSwitchEpgDetails(
 // Player Settings Bottom Sheet
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
+@Composable
+private fun playerAspectRatioLabel(mode: AspectRatioMode): String = stringResource(
+    when (mode) {
+        AspectRatioMode.AUTO -> R.string.player_aspect_auto
+        AspectRatioMode.FIT -> R.string.player_aspect_fit
+        AspectRatioMode.FILL -> R.string.player_aspect_fill
+        AspectRatioMode.ZOOM -> R.string.player_aspect_zoom
+        AspectRatioMode.STRETCH -> R.string.player_aspect_stretch
+        AspectRatioMode.ORIGINAL -> R.string.player_aspect_original
+        AspectRatioMode.FORCE_16_9 -> R.string.player_aspect_16_9
+        AspectRatioMode.FORCE_4_3 -> R.string.player_aspect_4_3
+    }
+)
+
+@Composable
+private fun playerQualityModeLabel(mode: VideoQualityMode): String = stringResource(
+    when (mode) {
+        VideoQualityMode.AUTO -> R.string.player_quality_auto
+        VideoQualityMode.BEST -> R.string.player_quality_best
+        VideoQualityMode.BALANCED -> R.string.player_quality_balanced
+        VideoQualityMode.DATA_SAVER -> R.string.player_quality_data_saver
+    }
+)
+
+@Composable
+private fun playerPlaybackStateLabel(state: PlaybackState): String = stringResource(
+    when (state) {
+        PlaybackState.IDLE -> R.string.player_state_idle
+        PlaybackState.BUFFERING -> R.string.player_state_buffering
+        PlaybackState.PLAYING -> R.string.player_state_playing
+        PlaybackState.PAUSED -> R.string.player_state_paused
+        PlaybackState.ENDED -> R.string.player_state_ended
+        PlaybackState.ERROR -> R.string.player_state_error
+        PlaybackState.STOPPED -> R.string.player_state_stopped
+    }
+)
+
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun PlayerSettingsSheet(
     playerState: PlayerState,
     diagnostics: PlaybackDiagnostics,
     isTv: Boolean,
+    initialSection: String?,
+    isLivePlayback: Boolean,
+    sleepTimerRemaining: String?,
     onDismiss: () -> Unit,
+    onOpenChannels: () -> Unit,
+    onOpenSleepTimer: () -> Unit,
+    onLockScreen: () -> Unit,
     onSetAspectRatio: (AspectRatioMode) -> Unit,
     onSetSpeed: (Float) -> Unit,
     onSetQualityMode: (VideoQualityMode) -> Unit,
@@ -1287,7 +1942,7 @@ private fun PlayerSettingsSheet(
     onDisableSubtitles: () -> Unit,
     onCopyDiagnostics: () -> Unit
 ) {
-    var activeSection by remember { mutableStateOf<String?>(null) }
+    var activeSection by remember(initialSection) { mutableStateOf(initialSection) }
 
     if (isTv) {
         androidx.compose.ui.window.Dialog(
@@ -1308,8 +1963,13 @@ private fun PlayerSettingsSheet(
                         playerState = playerState,
                         diagnostics = diagnostics,
                         isTv = true,
+                        isLivePlayback = isLivePlayback,
+                        sleepTimerRemaining = sleepTimerRemaining,
                         activeSection = activeSection,
                         onSectionChange = { activeSection = it },
+                        onOpenChannels = onOpenChannels,
+                        onOpenSleepTimer = onOpenSleepTimer,
+                        onLockScreen = onLockScreen,
                         onSetAspectRatio = onSetAspectRatio,
                         onSetSpeed = onSetSpeed,
                         onSetQualityMode = onSetQualityMode,
@@ -1342,8 +2002,13 @@ private fun PlayerSettingsSheet(
             playerState = playerState,
             diagnostics = diagnostics,
             isTv = false,
+            isLivePlayback = isLivePlayback,
+            sleepTimerRemaining = sleepTimerRemaining,
             activeSection = activeSection,
             onSectionChange = { activeSection = it },
+            onOpenChannels = onOpenChannels,
+            onOpenSleepTimer = onOpenSleepTimer,
+            onLockScreen = onLockScreen,
             onSetAspectRatio = onSetAspectRatio,
             onSetSpeed = onSetSpeed,
             onSetQualityMode = onSetQualityMode,
@@ -1361,8 +2026,13 @@ private fun PlayerSettingsContent(
     playerState: PlayerState,
     diagnostics: PlaybackDiagnostics,
     isTv: Boolean,
+    isLivePlayback: Boolean,
+    sleepTimerRemaining: String?,
     activeSection: String?,
     onSectionChange: (String?) -> Unit,
+    onOpenChannels: () -> Unit,
+    onOpenSleepTimer: () -> Unit,
+    onLockScreen: () -> Unit,
     onSetAspectRatio: (AspectRatioMode) -> Unit,
     onSetSpeed: (Float) -> Unit,
     onSetQualityMode: (VideoQualityMode) -> Unit,
@@ -1385,7 +2055,7 @@ private fun PlayerSettingsContent(
                         SettingsMenuItem(
                             icon = Icons.Filled.AspectRatio,
                             title = stringResource(R.string.setting_display_mode),
-                            subtitle = playerState.aspectRatioMode.label,
+                            subtitle = playerAspectRatioLabel(playerState.aspectRatioMode),
                             isTv = isTv,
                             onClick = { onSectionChange("aspect") }
                         )
@@ -1397,8 +2067,8 @@ private fun PlayerSettingsContent(
                             icon = Icons.Filled.HighQuality,
                             title = stringResource(R.string.setting_video_quality),
                             subtitle = if (playerState.availableQualities.isNotEmpty())
-                                playerState.videoQualityMode.label
-                            else "Not available",
+                                playerQualityModeLabel(playerState.videoQualityMode)
+                            else stringResource(R.string.player_not_available),
                             isTv = isTv,
                             onClick = { onSectionChange("quality") }
                         )
@@ -1422,7 +2092,8 @@ private fun PlayerSettingsContent(
                             SettingsMenuItem(
                                 icon = Icons.Filled.Audiotrack,
                                 title = stringResource(R.string.setting_audio_track),
-                                subtitle = selectedAudio?.name ?: "Default",
+                                subtitle = selectedAudio?.name
+                                    ?: stringResource(R.string.player_default_track),
                                 isTv = isTv,
                                 onClick = { onSectionChange("audio") }
                             )
@@ -1435,10 +2106,46 @@ private fun PlayerSettingsContent(
                         SettingsMenuItem(
                             icon = Icons.Filled.Subtitles,
                             title = stringResource(R.string.setting_subtitles),
-                            subtitle = selectedSub?.name ?: "Off",
+                            subtitle = selectedSub?.name
+                                ?: stringResource(R.string.player_subtitles_off),
                             isTv = isTv,
                             onClick = { onSectionChange("subtitle") }
                         )
+                    }
+
+                    if (isLivePlayback) {
+                        item {
+                            SettingsMenuItem(
+                                icon = Icons.AutoMirrored.Filled.List,
+                                title = stringResource(R.string.channel_list),
+                                subtitle = stringResource(R.string.channels),
+                                isTv = isTv,
+                                onClick = onOpenChannels
+                            )
+                        }
+                    }
+
+                    item {
+                        SettingsMenuItem(
+                            icon = Icons.Filled.Bedtime,
+                            title = stringResource(R.string.player_sleep_timer),
+                            subtitle = sleepTimerRemaining
+                                ?: stringResource(R.string.player_not_active),
+                            isTv = isTv,
+                            onClick = onOpenSleepTimer
+                        )
+                    }
+
+                    if (!isTv) {
+                        item {
+                            SettingsMenuItem(
+                                icon = Icons.Filled.Lock,
+                                title = stringResource(R.string.player_lock_screen),
+                                subtitle = stringResource(R.string.player_lock_screen_description),
+                                isTv = false,
+                                onClick = onLockScreen
+                            )
+                        }
                     }
 
                     // Stream Info
@@ -1464,9 +2171,21 @@ private fun PlayerSettingsContent(
                         modifier = Modifier
                             .onFocusChanged { isBackFocused = it.isFocused }
                             .focusable()
-                            .background(if(isBackFocused) Color.White.copy(alpha=0.1f) else Color.Transparent, CircleShape)
+                            .background(
+                                if (isBackFocused) ImaxColors.SurfaceFocus else Color.Transparent,
+                                CircleShape
+                            )
+                            .border(
+                                if (isBackFocused) LocalImaxDimens.current.focusBorderWidth else 0.dp,
+                                if (isBackFocused) ImaxColors.FocusBorder else Color.Transparent,
+                                CircleShape
+                            )
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = ImaxColors.TextPrimary)
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.player_back),
+                            tint = ImaxColors.TextPrimary
+                        )
                     }
                     Text(
                         when (activeSection) {
@@ -1490,7 +2209,7 @@ private fun PlayerSettingsContent(
                         "aspect" -> {
                             items(AspectRatioMode.entries.toList()) { mode ->
                                 SettingsOptionItem(
-                                    label = mode.label,
+                                    label = playerAspectRatioLabel(mode),
                                     isSelected = playerState.aspectRatioMode == mode,
                                     isTv = isTv,
                                     onClick = { onSetAspectRatio(mode); onSectionChange(null) }
@@ -1501,7 +2220,7 @@ private fun PlayerSettingsContent(
                             // Quality modes
                             items(VideoQualityMode.entries.toList()) { mode ->
                                 SettingsOptionItem(
-                                    label = mode.label,
+                                    label = playerQualityModeLabel(mode),
                                     isSelected = playerState.videoQualityMode == mode,
                                     isTv = isTv,
                                     onClick = { onSetQualityMode(mode); onSectionChange(null) }
@@ -1511,7 +2230,7 @@ private fun PlayerSettingsContent(
                             if (playerState.availableQualities.isNotEmpty()) {
                                 item {
                                     HorizontalDivider(color = ImaxColors.DividerColor, modifier = Modifier.padding(vertical = 8.dp))
-                                    Text("Available Resolutions", style = MaterialTheme.typography.labelMedium,
+                                    Text(stringResource(R.string.player_available_resolutions), style = MaterialTheme.typography.labelMedium,
                                         color = ImaxColors.TextTertiary,
                                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
                                 }
@@ -1550,7 +2269,7 @@ private fun PlayerSettingsContent(
                         "subtitle" -> {
                             item {
                                 SettingsOptionItem(
-                                    label = "Off",
+                                    label = stringResource(R.string.player_subtitles_off),
                                     isSelected = playerState.selectedSubtitleTrack == -1,
                                     isTv = isTv,
                                     onClick = { onDisableSubtitles(); onSectionChange(null) }
@@ -1570,42 +2289,55 @@ private fun PlayerSettingsContent(
                             item {
                                 Column(modifier = Modifier.padding(20.dp)) {
                                     StreamInfoRow(
-                                        "Resolution",
+                                        stringResource(R.string.player_info_resolution),
                                         videoResolutionBadge(
                                             playerState.videoWidth,
                                             playerState.videoHeight
                                         ).ifBlank { playerState.currentVideoResolution.ifBlank { "—" } }
                                     )
-                                    StreamInfoRow("Engine", diagnostics.engineName)
-                                    StreamInfoRow("Playback", playerState.playbackState.name)
-                                    StreamInfoRow("Confirmed", if (playerState.isPlaybackConfirmed) "Yes" else "No")
-                                    StreamInfoRow("Bitrate", playerState.currentVideoBitrate.ifBlank { "—" })
-                                    StreamInfoRow("Codec", playerState.currentVideoCodec.ifBlank { "—" })
-                                    StreamInfoRow("FPS", playerState.currentVideoFps.ifBlank { "—" })
+                                    StreamInfoRow(stringResource(R.string.player_info_engine), diagnostics.engineName)
+                                    StreamInfoRow(
+                                        stringResource(R.string.player_info_playback),
+                                        playerPlaybackStateLabel(playerState.playbackState)
+                                    )
+                                    StreamInfoRow(
+                                        stringResource(R.string.player_info_confirmed),
+                                        stringResource(
+                                            if (playerState.isPlaybackConfirmed) R.string.yes else R.string.no
+                                        )
+                                    )
+                                    StreamInfoRow(stringResource(R.string.player_info_bitrate), playerState.currentVideoBitrate.ifBlank { "—" })
+                                    StreamInfoRow(stringResource(R.string.player_info_codec), playerState.currentVideoCodec.ifBlank { "—" })
+                                    StreamInfoRow(stringResource(R.string.player_info_fps), playerState.currentVideoFps.ifBlank { "—" })
                                     StreamInfoRow(
                                         stringResource(R.string.player_info_network_speed),
                                         formatNetworkSpeed(playerState.networkSpeedKbps).ifBlank { "—" }
                                     )
-                                    StreamInfoRow("Video Size", if (playerState.videoWidth > 0) "${playerState.videoWidth}x${playerState.videoHeight}" else "—")
-                                    StreamInfoRow("Adaptive", if (playerState.isAdaptiveStream) "Yes" else "No")
-                                    StreamInfoRow("Display Mode", playerState.aspectRatioMode.label)
-                                    StreamInfoRow("Quality Mode", playerState.videoQualityMode.label)
-                                    StreamInfoRow("Speed", "${playerState.playbackSpeed}x")
+                                    StreamInfoRow(stringResource(R.string.player_info_video_size), if (playerState.videoWidth > 0) "${playerState.videoWidth}x${playerState.videoHeight}" else "—")
                                     StreamInfoRow(
-                                        "Buffer Ahead",
+                                        stringResource(R.string.player_info_adaptive),
+                                        stringResource(if (playerState.isAdaptiveStream) R.string.yes else R.string.no)
+                                    )
+                                    StreamInfoRow(stringResource(R.string.setting_display_mode), playerAspectRatioLabel(playerState.aspectRatioMode))
+                                    StreamInfoRow(stringResource(R.string.setting_video_quality), playerQualityModeLabel(playerState.videoQualityMode))
+                                    StreamInfoRow(stringResource(R.string.setting_playback_speed), "${playerState.playbackSpeed}x")
+                                    StreamInfoRow(
+                                        stringResource(R.string.player_info_buffer),
                                         "${(playerState.bufferedPosition - playerState.currentPosition).coerceAtLeast(0L)} ms"
                                     )
-                                    StreamInfoRow("Source", "${diagnostics.streamProtocol}:${diagnostics.streamHost}")
+                                    StreamInfoRow(stringResource(R.string.player_info_source), "${diagnostics.streamProtocol}:${diagnostics.streamHost}")
                                     StreamInfoRow(
-                                        "Request Headers",
-                                        diagnostics.requestHeaderNames.sorted().joinToString().ifBlank { "None" }
+                                        stringResource(R.string.player_info_request_headers),
+                                        diagnostics.requestHeaderNames.sorted().joinToString().ifBlank {
+                                            stringResource(R.string.player_none)
+                                        }
                                     )
                                     StreamInfoRow(
-                                        "Auto Recovery",
+                                        stringResource(R.string.player_info_recovery),
                                         when {
-                                            diagnostics.recovery.isRecovering -> "In progress"
-                                            diagnostics.recovery.automaticFallbackUsed -> "VLC fallback used"
-                                            else -> "Not used"
+                                            diagnostics.recovery.isRecovering -> stringResource(R.string.player_recovery_in_progress)
+                                            diagnostics.recovery.automaticFallbackUsed -> stringResource(R.string.player_recovery_vlc_used)
+                                            else -> stringResource(R.string.player_recovery_not_used)
                                         }
                                     )
                                     Spacer(modifier = Modifier.height(12.dp))
@@ -1635,24 +2367,43 @@ private fun SettingsMenuItem(
     onClick: () -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    
+    val shape = A2Shape.medium
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = A2Spacing.sm, vertical = 2.dp)
+            .defaultMinSize(minHeight = if (isTv) 56.dp else 48.dp)
+            .clip(shape)
+            .background(if (isFocused) ImaxColors.SurfaceFocus else Color.Transparent)
+            .border(
+                width = if (isFocused) LocalImaxDimens.current.focusBorderWidth else 0.dp,
+                color = if (isFocused) ImaxColors.FocusBorder else Color.Transparent,
+                shape = shape
+            )
             .onFocusChanged { isFocused = it.isFocused }
             .focusable()
             .clickable(onClick = onClick)
-            .background(if (isFocused) Color.White else Color.Transparent)
             .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(icon, contentDescription = null, tint = if (isFocused) Color.Black else ImaxColors.TextSecondary, modifier = Modifier.size(22.dp))
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = if (isFocused) ImaxColors.Primary else ImaxColors.TextSecondary,
+            modifier = Modifier.size(22.dp)
+        )
         Spacer(modifier = Modifier.width(16.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, color = if (isFocused) Color.Black else ImaxColors.TextPrimary)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = if (isFocused) Color.DarkGray else ImaxColors.TextTertiary)
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = ImaxColors.TextPrimary)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = ImaxColors.TextSecondary)
         }
-        Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = if (isFocused) Color.Black else ImaxColors.TextTertiary, modifier = Modifier.size(20.dp))
+        Icon(
+            Icons.Filled.ChevronRight,
+            contentDescription = null,
+            tint = ImaxColors.TextTertiary,
+            modifier = Modifier.size(20.dp)
+        )
     }
 }
 
@@ -1665,26 +2416,57 @@ private fun SettingsOptionItem(
     subtitle: String? = null
 ) {
     var isFocused by remember { mutableStateOf(false) }
+    val shape = A2Shape.medium
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = A2Spacing.sm, vertical = 2.dp)
+            .defaultMinSize(minHeight = if (isTv) 56.dp else 48.dp)
+            .clip(shape)
+            .background(
+                when {
+                    isFocused -> ImaxColors.SurfaceFocus
+                    isSelected -> ImaxColors.SurfaceSelected
+                    else -> Color.Transparent
+                }
+            )
+            .border(
+                width = when {
+                    isFocused -> LocalImaxDimens.current.focusBorderWidth
+                    isSelected -> 2.dp
+                    else -> 0.dp
+                },
+                color = when {
+                    isFocused -> ImaxColors.FocusBorder
+                    isSelected -> ImaxColors.SelectedBorder
+                    else -> Color.Transparent
+                },
+                shape = shape
+            )
             .onFocusChanged { isFocused = it.isFocused }
             .focusable()
             .clickable(onClick = onClick)
-            .background(if (isFocused) Color.White else if (isSelected) ImaxColors.Primary.copy(alpha = 0.1f) else Color.Transparent)
             .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(label, style = MaterialTheme.typography.bodyLarge,
-                color = if (isFocused) Color.Black else if (isSelected) ImaxColors.Primary else ImaxColors.TextPrimary)
+            Text(
+                label,
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (isSelected) ImaxColors.Secondary else ImaxColors.TextPrimary
+            )
             if (subtitle != null) {
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = if (isFocused) Color.DarkGray else ImaxColors.TextTertiary)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = ImaxColors.TextSecondary)
             }
         }
         if (isSelected) {
-            Icon(Icons.Filled.Check, contentDescription = null, tint = if (isFocused) Color.Black else ImaxColors.Primary, modifier = Modifier.size(20.dp))
+            Icon(
+                Icons.Filled.Check,
+                contentDescription = null,
+                tint = ImaxColors.Secondary,
+                modifier = Modifier.size(20.dp)
+            )
         }
     }
 }
@@ -1802,7 +2584,7 @@ private fun ChannelSwitchSheet(
                                     shape = itemShape,
                                     color = when {
                                         isFocused -> ImaxColors.SurfaceElevated
-                                        isCurrent -> ImaxColors.Primary.copy(alpha = 0.14f)
+                                        isCurrent -> ImaxColors.SurfaceSelected
                                         else -> ImaxColors.SurfaceVariant
                                     },
                                     border = BorderStroke(
@@ -1813,7 +2595,7 @@ private fun ChannelSwitchSheet(
                                         },
                                         color = when {
                                             isFocused -> ImaxColors.FocusBorder
-                                            isCurrent -> ImaxColors.Primary
+                                            isCurrent -> ImaxColors.SelectedBorder
                                             else -> Color.Transparent
                                         }
                                     ),
@@ -1856,13 +2638,13 @@ private fun ChannelSwitchSheet(
                                             Text(
                                                 text = stringResource(R.string.now_playing),
                                                 style = MaterialTheme.typography.labelMedium,
-                                                color = ImaxColors.Primary
+                                                color = ImaxColors.Secondary
                                             )
                                         } else {
                                             Icon(
                                                 imageVector = Icons.Filled.PlayArrow,
                                                 contentDescription = null,
-                                                tint = ImaxColors.Primary
+                                                tint = ImaxColors.Secondary
                                             )
                                         }
                                     }
@@ -1907,13 +2689,13 @@ private fun ChannelSwitchSheet(
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = if (isCurrent) {
-                            ImaxColors.Primary.copy(alpha = 0.14f)
+                            ImaxColors.SurfaceSelected
                         } else {
                             ImaxColors.SurfaceVariant
                         },
                         border = BorderStroke(
                             width = if (isCurrent) 1.dp else 0.dp,
-                            color = if (isCurrent) ImaxColors.Primary else Color.Transparent
+                            color = if (isCurrent) ImaxColors.SelectedBorder else Color.Transparent
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1942,13 +2724,13 @@ private fun ChannelSwitchSheet(
                                 Text(
                                     text = stringResource(R.string.now_playing),
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = ImaxColors.Primary
+                                    color = ImaxColors.Secondary
                                 )
                             } else {
                                 Icon(
                                     imageVector = Icons.Filled.PlayArrow,
                                     contentDescription = null,
-                                    tint = ImaxColors.Primary
+                                    tint = ImaxColors.Secondary
                                 )
                             }
                         }

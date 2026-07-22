@@ -64,7 +64,7 @@ class MetadataProvider @Inject constructor(
         if (contentType == ContentType.LIVE) return null
 
         val normalizedTitle = StringUtils.normalizeTitle(title)
-        if (normalizedTitle.length <= SHORT_TITLE_THRESHOLD) return null
+        if (normalizedSearchLength(normalizedTitle) <= SHORT_TITLE_THRESHOLD) return null
 
         val languageTag = currentLanguageTag()
         val cached = cacheDao.find(normalizedTitle, year, languageTag, contentType.name) ?: return null
@@ -96,7 +96,7 @@ class MetadataProvider @Inject constructor(
             val effectiveYear = if (year > 0) year else (titleYear ?: 0)
 
             val languageTag = currentLanguageTag()
-            val canUseTitleCache = StringUtils.normalizeTitle(cleanTitle).length > SHORT_TITLE_THRESHOLD
+            val canUseTitleCache = normalizedSearchLength(cleanTitle) > SHORT_TITLE_THRESHOLD
 
             // Check locale-aware cache. Skip partial caches so blank detail pages can be repaired.
             val cached = if (tmdbId > 0) {
@@ -135,7 +135,7 @@ class MetadataProvider @Inject constructor(
 
             // Smart scoring to establish best match with confidence
             val scoredResults = searchResults.distinctBy { "${it.detailType.name}:${it.result.id}" }.map { candidate ->
-                val score = calculateMatchScore(cleanTitle, title, effectiveYear, candidate.result, candidate.detailType)
+                val score = calculateMatchScore(cleanTitle, title, effectiveYear, candidate.result, contentType)
                 Pair(candidate, score)
             }.sortedByDescending { it.second }
 
@@ -144,7 +144,7 @@ class MetadataProvider @Inject constructor(
             val bestScore = bestPair.second
 
             // Confidence threshold — NEVER accept low-confidence matches
-            val isShortTitle = cleanTitle.trim().length <= SHORT_TITLE_THRESHOLD
+            val isShortTitle = normalizedSearchLength(cleanTitle) <= SHORT_TITLE_THRESHOLD
             val requiredConfidence = if (isShortTitle) SHORT_TITLE_MIN_CONFIDENCE else MIN_CONFIDENCE_SCORE
 
             if (bestScore < requiredConfidence) {
@@ -239,38 +239,91 @@ class MetadataProvider @Inject constructor(
 
         val languages = listOf(languageTag, ENGLISH_FALLBACK_LANGUAGE).distinct()
 
-        val candidates = queries.flatMap { query ->
-            val year = effectiveYear.takeIf { it > 0 }
-            languages.flatMap { language ->
-                buildList {
-                    when (contentType) {
-                        ContentType.MOVIE -> addAll(
-                            tmdbApi.searchMovie(apiKey, query, year, 1, language).results
-                                .map { SearchCandidate(it, ContentType.MOVIE) }
-                        )
-                        ContentType.SERIES -> addAll(
-                            tmdbApi.searchTv(apiKey, query, year, 1, language).results
-                                .map { SearchCandidate(it, ContentType.SERIES) }
-                        )
-                        ContentType.LIVE -> Unit
-                    }
+        val candidates = mutableListOf<SearchCandidate>()
 
-                    addAll(
-                        tmdbApi.searchMulti(apiKey, query, year, 1, language).results
-                            .mapNotNull { result ->
-                                when (result.mediaType.lowercase()) {
-                                    "movie" -> SearchCandidate(result, ContentType.MOVIE)
-                                    "tv" -> SearchCandidate(result, ContentType.SERIES)
-                                    else -> null
-                                }
-                            }
-                    )
+        suspend fun searchExpectedType(query: String, year: Int?, language: String) {
+            val result = runCatching {
+                when (contentType) {
+                    ContentType.MOVIE -> tmdbApi.searchMovie(apiKey, query, year, 1, language).results
+                        .map { SearchCandidate(it, ContentType.MOVIE) }
+                    ContentType.SERIES -> tmdbApi.searchTv(apiKey, query, year, 1, language).results
+                        .map { SearchCandidate(it, ContentType.SERIES) }
+                    ContentType.LIVE -> emptyList()
+                }
+            }.getOrElse { error ->
+                error.rethrowIfCancellation()
+                Timber.w("TMDB typed search failed: %s", error.javaClass.simpleName)
+                emptyList()
+            }
+            candidates += result
+        }
+
+        suspend fun searchMulti(query: String, year: Int?, language: String) {
+            val result = runCatching {
+                tmdbApi.searchMulti(apiKey, query, year, 1, language).results
+                    .mapNotNull { item ->
+                        when (item.mediaType.lowercase()) {
+                            "movie" -> SearchCandidate(item, ContentType.MOVIE)
+                            "tv" -> SearchCandidate(item, ContentType.SERIES)
+                            else -> null
+                        }
+                    }
+            }.getOrElse { error ->
+                error.rethrowIfCancellation()
+                Timber.w("TMDB multi search failed: %s", error.javaClass.simpleName)
+                emptyList()
+            }
+            candidates += result
+        }
+
+        val requestedYear = effectiveYear.takeIf { it > 0 }
+        for (query in queries) {
+            for (language in languages) {
+                searchExpectedType(query, requestedYear, language)
+            }
+            if (candidates.isNotEmpty()) break
+        }
+
+        // Some providers place TV specials in a movie bucket (and vice versa). If the typed
+        // endpoint only produced fuzzy containment matches, include multi-search so an exact
+        // cross-media title can beat a visually plausible but wrong poster.
+        val primaryQuery = queries.firstOrNull().orEmpty()
+        val normalizedPrimary = StringUtils.normalizeTitle(primaryQuery)
+        val hasExactCandidate = candidates.any { candidate ->
+            val title = candidate.result.title ?: candidate.result.name.orEmpty()
+            val original = candidate.result.originalTitle ?: candidate.result.originalName.orEmpty()
+            normalizedPrimary.isNotBlank() && (
+                normalizedPrimary == StringUtils.normalizeTitle(title) ||
+                    normalizedPrimary == StringUtils.normalizeTitle(original)
+                )
+        }
+        if (candidates.isNotEmpty() && !hasExactCandidate && primaryQuery.isNotBlank()) {
+            for (language in languages) {
+                searchMulti(primaryQuery, requestedYear, language)
+            }
+        }
+
+        // Provider years are frequently wrong. Retry the cleanest title without the year
+        // before falling back to a cross-media search.
+        if (candidates.isEmpty() && requestedYear != null) {
+            if (primaryQuery.isNotBlank()) {
+                for (language in languages) {
+                    searchExpectedType(primaryQuery, null, language)
                 }
             }
         }
 
+        if (candidates.isEmpty()) {
+            for (query in queries) {
+                for (language in languages) {
+                    searchMulti(query, requestedYear, language)
+                }
+                if (candidates.isNotEmpty()) break
+            }
+        }
+
         val normalizedClean = StringUtils.normalizeTitle(cleanTitle)
-        return if (normalizedClean.length <= SHORT_TITLE_THRESHOLD) {
+        return if (normalizedSearchLength(normalizedClean) <= SHORT_TITLE_THRESHOLD) {
             candidates.filter { candidate ->
                 val resultTitle = candidate.result.title ?: candidate.result.name ?: ""
                 val resultOriginalTitle = candidate.result.originalTitle ?: candidate.result.originalName ?: ""
@@ -447,12 +500,19 @@ class MetadataProvider @Inject constructor(
         }
 
         // ─── 6. Short title extra caution ───
-        if (normalizedClean.length <= SHORT_TITLE_THRESHOLD) {
+        if (normalizedSearchLength(normalizedClean) <= SHORT_TITLE_THRESHOLD) {
             // For very short titles, require near-exact match
             if (normalizedClean != normalizedResult && normalizedClean != normalizedOriginal) {
                 score -= 80.0 // Heavy penalty for non-exact short title matches
             }
         }
+
+        val resultType = when (result.mediaType.lowercase()) {
+            "movie" -> ContentType.MOVIE
+            "tv" -> ContentType.SERIES
+            else -> expectedType
+        }
+        if (resultType != expectedType) score -= 8.0
 
         return score
     }
@@ -523,6 +583,9 @@ class MetadataProvider @Inject constructor(
             credits?.cast.isNullOrEmpty() ||
             (posterPath.isNullOrBlank() && backdropPath.isNullOrBlank())
     }
+
+    private fun normalizedSearchLength(value: String): Int =
+        StringUtils.normalizeTitle(value).count(Char::isLetterOrDigit)
 
     private fun MetadataResult.hasUsableDetails(): Boolean {
         return overview.isNotBlank() ||

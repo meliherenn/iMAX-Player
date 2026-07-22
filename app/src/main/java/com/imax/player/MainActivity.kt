@@ -17,6 +17,7 @@ import androidx.lifecycle.lifecycleScope
 import com.imax.player.core.common.DeviceUtils
 import com.imax.player.core.datastore.SettingsDataStore
 import com.imax.player.core.designsystem.theme.ImaxTheme
+import com.imax.player.core.worker.CatalogRefreshWorker
 import com.imax.player.ui.navigation.ImaxNavHost
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -67,6 +68,11 @@ class MainActivity : AppCompatActivity() {
                 ImaxNavHost(deviceUiMode = deviceUiMode)
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        CatalogRefreshWorker.enqueueOnAppEntry(this)
     }
 
     // ─── PiP ───────────────────────────────────────────────────────────────────

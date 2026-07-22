@@ -67,6 +67,7 @@ import kotlinx.coroutines.delay
 
 private const val TV_DRAWER_LOG_TAG = "TvDrawer"
 private const val TV_DRAWER_COLLAPSE_DELAY_MS = 180L
+private const val TV_DRAWER_FALLBACK_FOCUS_DELAY_MS = 420L
 
 data class DrawerItem(
     val route: String,
@@ -104,7 +105,7 @@ fun TvDrawerLayout(
     val dimens = LocalImaxDimens.current
     val items = tvDrawerItems
     val exitLabel = stringResource(R.string.nav_exit_playlist)
-    val logoPainter = painterResource(id = R.mipmap.ic_launcher_foreground)
+    val logoPainter = painterResource(id = R.drawable.imax_logo)
     val exitItem = remember(exitLabel) {
         DrawerItem(
             Routes.EXIT,
@@ -202,7 +203,7 @@ fun TvDrawerLayout(
     // chance to attach, and only once for this shell instance.
     LaunchedEffect(selectedMenuRoute) {
         if (!hasRequestedFallbackFocus) {
-            delay(140)
+            delay(TV_DRAWER_FALLBACK_FOCUS_DELAY_MS)
             if (!layoutHasFocus) {
                 selectedMenuRoute?.let { route ->
                     val routeIndex = menuRoutes.indexOf(route)
@@ -217,6 +218,16 @@ fun TvDrawerLayout(
                 }
             }
             hasRequestedFallbackFocus = true
+        }
+    }
+
+    // Navigation Compose can restore focus onto the matching rail item when a new top-level
+    // destination installs its drawer. Recover once during that drawer's initial composition;
+    // later, intentional user focus inside the rail is left untouched.
+    LaunchedEffect(selectedRoute) {
+        delay(260)
+        if (!isExpanded && focusedDrawerTarget == selectedRoute) {
+            runCatching { focusManager.moveFocus(FocusDirection.Right) }
         }
     }
 
@@ -363,7 +374,17 @@ fun TvDrawerLayout(
                                 focusedDrawerTarget = null
                             }
                         },
-                        onClick = { onNavigate(item.route) }
+                        onClick = {
+                            if (item.route == selectedRoute) {
+                                runCatching { focusManager.moveFocus(FocusDirection.Right) }
+                            } else {
+                                // The destination owns its first-focus policy. Releasing the old
+                                // rail node prevents focus restoration from pinning the new route
+                                // under an expanded drawer.
+                                focusManager.clearFocus(force = true)
+                                onNavigate(item.route)
+                            }
+                        }
                     )
                 }
 

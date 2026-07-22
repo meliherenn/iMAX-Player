@@ -20,15 +20,16 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.style.TextOverflow
@@ -37,12 +38,17 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.imax.player.core.common.StringUtils
+import com.imax.player.core.designsystem.theme.A2Motion
 import com.imax.player.core.designsystem.theme.ImaxColors
 import com.imax.player.core.designsystem.theme.LocalImaxDimens
 import com.imax.player.core.model.*
 import com.imax.player.ui.components.*
+import com.imax.player.ui.components.a2.A2ContentCard
+import com.imax.player.ui.components.a2.A2ContentCardKind
+import com.imax.player.ui.components.a2.A2BadgeTone
+import com.imax.player.ui.components.a2.A2ActionButton
+import com.imax.player.ui.components.a2.A2ActionVariant
 import com.imax.player.ui.navigation.Routes
-import java.util.Locale
 
 @Composable
 fun HomeScreen(
@@ -65,6 +71,7 @@ fun HomeScreen(
             TvHomeContent(
                 state = state,
                 isLoading = state.isLoading,
+                onNavigate = onNavigate,
                 onContentClick = onContentClick,
                 onPlayContent = onPlayContent,
                 onMoviePosterError = viewModel::repairMovieArtwork
@@ -76,6 +83,7 @@ fun HomeScreen(
         } else {
             MobileHomeContent(
                 state = state,
+                onNavigate = onNavigate,
                 onContentClick = onContentClick,
                 onPlayContent = onPlayContent,
                 onMoviePosterError = viewModel::repairMovieArtwork
@@ -92,6 +100,7 @@ fun HomeScreen(
 private fun TvHomeContent(
     state: HomeState,
     isLoading: Boolean,
+    onNavigate: (String) -> Unit,
     onContentClick: (Long, String) -> Unit,
     onPlayContent: (String, String, Long, String, Long) -> Unit,
     onMoviePosterError: (Long) -> Unit,
@@ -145,63 +154,41 @@ private fun TvHomeContent(
             recentChannels.isNotEmpty() ||
             favoriteMovies.isNotEmpty()
     }
-    val backdropUrl = remember(state.selectedContent, latestMovies) {
-        when (val selected = state.selectedContent) {
-            is Movie -> selected.backdropUrl.ifBlank { selected.posterUrl }
-            is Series -> selected.backdropUrl.ifBlank { selected.posterUrl }
-            else -> latestMovies.firstOrNull()?.backdropUrl
-                ?.ifBlank { latestMovies.firstOrNull()?.posterUrl.orEmpty() }
-                .orEmpty()
-        }
-    }
-    var showBackdrop by remember(backdropUrl) { mutableStateOf(false) }
-
-    LaunchedEffect(backdropUrl) {
-        showBackdrop = false
-        if (backdropUrl.isNotBlank()) {
-            withFrameNanos {
-                showBackdrop = true
-            }
-        }
-    }
-
     // The collapsed drawer deliberately does not take entry focus. Give each populated TV
     // home state one stable content target, but never re-request it for later flow updates.
     LaunchedEffect(initialContentFocusKey) {
         if (initialContentFocusKey != null && !hasRequestedInitialContentFocus) {
-            withFrameNanos { }
-            runCatching { initialContentFocusRequester.requestFocus() }
-            hasRequestedInitialContentFocus = true
+            repeat(6) {
+                withFrameNanos { }
+                val focused = runCatching { initialContentFocusRequester.requestFocus() }.isSuccess
+                if (focused) {
+                    hasRequestedInitialContentFocus = true
+                    return@LaunchedEffect
+                }
+            }
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        if (showBackdrop && backdropUrl.isNotBlank()) {
-            PosterImage(
-                url = backdropUrl,
-                contentDescription = "Backdrop",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(360.dp)
-                    .blur(14.dp)
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(360.dp)
-                    .background(Brush.verticalGradient(listOf(ImaxColors.OverlayDark, ImaxColors.Background)))
-            )
-        }
-
+    Box(modifier = Modifier.fillMaxSize().background(ImaxColors.Background)) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(vertical = dimens.screenPadding),
+            contentPadding = PaddingValues(bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             if (isLoading && !hasVisibleContent) {
                 item(key = "tv-home-loading") {
                     TvHomeLoadingState()
+                }
+            }
+
+            if (!isLoading || hasVisibleContent) {
+                item(key = "tv-home-featured") {
+                    TvHeroBanner(
+                        state = state,
+                        onSearch = { onNavigate(Routes.SEARCH) },
+                        onPlay = onPlayContent,
+                        onDetail = onContentClick
+                    )
                 }
             }
 
@@ -230,13 +217,19 @@ private fun TvHomeContent(
                 item(key = "tv-home-movies") {
                     ContentRail(stringResource(R.string.section_latest_movies), dimens.screenPadding) {
                         items(latestMovies, key = { it.id }) { movie ->
-                            ContentPosterCard(title = movie.name, posterUrl = movie.posterUrl, rating = movie.rating, year = movie.year, isTv = true,
+                            HomeLandscapeMediaCard(
+                                title = movie.name,
+                                artworkUrl = movie.backdropUrl.ifBlank { movie.posterUrl },
+                                year = movie.year,
+                                genre = movie.genre,
+                                isSeries = false,
+                                isTv = true,
                                 modifier = if (initialContentFocusKey == "movie-${movie.id}") {
                                     Modifier.focusRequester(initialContentFocusRequester)
                                 } else {
                                     Modifier
                                 },
-                                onPosterError = { onMoviePosterError(movie.id) },
+                                onArtworkError = { onMoviePosterError(movie.id) },
                                 onClick = { onContentClick(movie.id, "MOVIE") })
                         }
                     }
@@ -246,7 +239,13 @@ private fun TvHomeContent(
                 item(key = "tv-home-series") {
                     ContentRail(stringResource(R.string.section_latest_series), dimens.screenPadding) {
                         items(latestSeries, key = { it.id }) { series ->
-                            ContentPosterCard(title = series.name, posterUrl = series.posterUrl, rating = series.rating, year = series.year, isTv = true,
+                            HomeLandscapeMediaCard(
+                                title = series.name,
+                                artworkUrl = series.backdropUrl.ifBlank { series.posterUrl },
+                                year = series.year,
+                                genre = series.genre,
+                                isSeries = true,
+                                isTv = true,
                                 modifier = if (initialContentFocusKey == "series-${series.id}") {
                                     Modifier.focusRequester(initialContentFocusRequester)
                                 } else {
@@ -279,13 +278,19 @@ private fun TvHomeContent(
                 item(key = "tv-home-favorites") {
                     ContentRail(stringResource(R.string.section_favorites), dimens.screenPadding) {
                         items(favoriteMovies, key = { it.id }) { movie ->
-                            ContentPosterCard(title = movie.name, posterUrl = movie.posterUrl, rating = movie.rating, year = movie.year, isTv = true,
+                            HomeLandscapeMediaCard(
+                                title = movie.name,
+                                artworkUrl = movie.backdropUrl.ifBlank { movie.posterUrl },
+                                year = movie.year,
+                                genre = movie.genre,
+                                isSeries = false,
+                                isTv = true,
                                 modifier = if (initialContentFocusKey == "favorite-${movie.id}") {
                                     Modifier.focusRequester(initialContentFocusRequester)
                                 } else {
                                     Modifier
                                 },
-                                onPosterError = { onMoviePosterError(movie.id) },
+                                onArtworkError = { onMoviePosterError(movie.id) },
                                 onClick = { onContentClick(movie.id, "MOVIE") })
                         }
                     }
@@ -339,99 +344,280 @@ private fun TvHomeLoadingState() {
 @Composable
 private fun MobileHomeContent(
     state: HomeState,
+    onNavigate: (String) -> Unit,
     onContentClick: (Long, String) -> Unit,
     onPlayContent: (String, String, Long, String, Long) -> Unit,
     onMoviePosterError: (Long) -> Unit,
     onFocusChange: (Any?) -> Unit
 ) {
     val dimens = LocalImaxDimens.current
-    val scrollState = rememberScrollState()
     val config = LocalConfiguration.current
+    val isTablet = config.smallestScreenWidthDp >= 600
     val isLandscape = config.screenWidthDp > config.screenHeightDp
+    val latestMovies = remember(state.latestMovies, state.allMovies) {
+        state.latestMovies.ifEmpty { state.allMovies.asReversed() }
+    }
+    val latestSeries = remember(state.latestSeries, state.allSeries) {
+        state.latestSeries.ifEmpty { state.allSeries.asReversed() }
+    }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        // Dynamic backdrop
-        val featuredMovies = remember(state.latestMovies, state.allMovies) {
-            state.latestMovies.ifEmpty { state.allMovies }
-        }
-        val backdropUrl = when (val selected = state.selectedContent) {
-            is Movie -> selected.backdropUrl.ifBlank { selected.posterUrl }
-            is Series -> selected.backdropUrl.ifBlank { selected.posterUrl }
-            else -> featuredMovies.firstOrNull()?.posterUrl ?: ""
-        }
-        if (backdropUrl.isNotBlank()) {
-            PosterImage(
-                url = backdropUrl,
-                contentDescription = "Backdrop",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxWidth().height(300.dp).blur(20.dp)
-            )
-            Box(
-                modifier = Modifier.fillMaxWidth().height(300.dp)
-                    .background(Brush.verticalGradient(listOf(ImaxColors.OverlayDark, ImaxColors.Background)))
-            )
-        }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ImaxColors.Background)
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = dimens.contentPadding)
+    ) {
+        MobileHomeTopBar(
+            isTablet = isTablet,
+            onSearch = { onNavigate(Routes.SEARCH) },
+            onProfile = { onNavigate(Routes.SETTINGS) }
+        )
 
-        Column(
-            modifier = Modifier.fillMaxSize().verticalScroll(scrollState)
-                .padding(top = dimens.screenPadding, bottom = 8.dp)
-        ) {
-            // Mobile hero banner — stacked layout for portrait
-            MobileHeroBanner(state, isLandscape, onPlayContent, onContentClick)
+        AdaptiveHomeHero(
+            state = state,
+            isTablet = isTablet,
+            isLandscape = isLandscape,
+            onPlay = onPlayContent,
+            onDetail = onContentClick
+        )
+        Spacer(modifier = Modifier.height(dimens.sectionSpacing))
+
+        if (state.continueWatching.isNotEmpty()) {
+            ContentRail(stringResource(R.string.section_continue_watching), dimens.screenPadding) {
+                items(
+                    items = state.continueWatching,
+                    key = { "${it.contentType.name}-${it.id}" }
+                ) { item ->
+                    ContinueWatchingCard(
+                        item = item,
+                        isTv = false,
+                        onClick = {
+                            onPlayContent(
+                                item.streamUrl,
+                                item.title,
+                                item.contentId,
+                                item.contentType.name,
+                                item.position
+                            )
+                        },
+                        onFocus = { onFocusChange(item) }
+                    )
+                }
+            }
             Spacer(modifier = Modifier.height(dimens.sectionSpacing))
+        }
 
-            if (state.continueWatching.isNotEmpty()) {
-                ContentRail(stringResource(R.string.section_continue_watching), dimens.screenPadding) {
-                    items(state.continueWatching) { item ->
-                        ContinueWatchingCard(item, false,
-                            onClick = { onPlayContent(item.streamUrl, item.title, item.contentId, item.contentType.name, item.position) },
-                            onFocus = { onFocusChange(item) })
-                    }
+        if (state.recentChannels.isNotEmpty()) {
+            ContentRail(stringResource(R.string.section_recent_channels), dimens.screenPadding) {
+                items(state.recentChannels, key = Channel::id) { channel ->
+                    ChannelCard(
+                        channel = channel,
+                        isTv = false,
+                        onClick = {
+                            onPlayContent(channel.streamUrl, channel.name, channel.id, "LIVE", 0)
+                        },
+                        onFocus = { onFocusChange(channel) }
+                    )
                 }
-                Spacer(modifier = Modifier.height(12.dp))
             }
-            if (state.recentChannels.isNotEmpty()) {
-                ContentRail(stringResource(R.string.section_recent_channels), dimens.screenPadding) {
-                    items(state.recentChannels) { ch ->
-                        ChannelCard(ch, false,
-                            onClick = { onPlayContent(ch.streamUrl, ch.name, ch.id, "LIVE", 0) },
-                            onFocus = { onFocusChange(ch) })
-                    }
-                }
-                Spacer(modifier = Modifier.height(12.dp))
-            }
-            val latestMovies = state.latestMovies.ifEmpty { state.allMovies.asReversed() }
-            val latestSeries = state.latestSeries.ifEmpty { state.allSeries.asReversed() }
+            Spacer(modifier = Modifier.height(dimens.sectionSpacing))
+        }
 
-            if (latestMovies.isNotEmpty()) {
-                ContentRail(stringResource(R.string.section_latest_movies), dimens.screenPadding) {
-                    items(latestMovies) { movie ->
-                        ContentPosterCard(title = movie.name, posterUrl = movie.posterUrl, rating = movie.rating, year = movie.year, isTv = false,
-                            onPosterError = { onMoviePosterError(movie.id) },
-                            onClick = { onContentClick(movie.id, "MOVIE") })
-                    }
-                }
-                Spacer(modifier = Modifier.height(12.dp))
-            }
-            if (state.favoriteMovies.isNotEmpty()) {
-                ContentRail(stringResource(R.string.section_favorites), dimens.screenPadding) {
-                    items(state.favoriteMovies) { movie ->
-                        ContentPosterCard(title = movie.name, posterUrl = movie.posterUrl, rating = movie.rating, year = movie.year, isTv = false,
-                            onPosterError = { onMoviePosterError(movie.id) },
-                            onClick = { onContentClick(movie.id, "MOVIE") })
-                    }
-                }
-                Spacer(modifier = Modifier.height(12.dp))
-            }
-            if (latestSeries.isNotEmpty()) {
-                ContentRail(stringResource(R.string.section_latest_series), dimens.screenPadding) {
-                    items(latestSeries) { series ->
-                        ContentPosterCard(title = series.name, posterUrl = series.posterUrl, rating = series.rating, year = series.year, isTv = false,
-                            onClick = { onContentClick(series.id, "SERIES") })
-                    }
+        HomeBrowseShortcuts(
+            onMovies = { onNavigate(Routes.MOVIES) },
+            onSeries = { onNavigate(Routes.SERIES) },
+            onFavorites = { onNavigate(Routes.FAVORITES) }
+        )
+        Spacer(modifier = Modifier.height(dimens.sectionSpacing))
+
+        if (latestMovies.isNotEmpty()) {
+            ContentRail(stringResource(R.string.section_latest_movies), dimens.screenPadding) {
+                items(latestMovies, key = Movie::id) { movie ->
+                    HomeLandscapeMediaCard(
+                        title = movie.name,
+                        artworkUrl = movie.backdropUrl.ifBlank { movie.posterUrl },
+                        year = movie.year,
+                        genre = movie.genre,
+                        isSeries = false,
+                        isTv = false,
+                        onArtworkError = { onMoviePosterError(movie.id) },
+                        onClick = { onContentClick(movie.id, "MOVIE") }
+                    )
                 }
             }
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(dimens.sectionSpacing))
+        }
+        if (state.favoriteMovies.isNotEmpty()) {
+            ContentRail(stringResource(R.string.section_favorites), dimens.screenPadding) {
+                items(state.favoriteMovies, key = Movie::id) { movie ->
+                    HomeLandscapeMediaCard(
+                        title = movie.name,
+                        artworkUrl = movie.backdropUrl.ifBlank { movie.posterUrl },
+                        year = movie.year,
+                        genre = movie.genre,
+                        isSeries = false,
+                        isTv = false,
+                        onArtworkError = { onMoviePosterError(movie.id) },
+                        onClick = { onContentClick(movie.id, "MOVIE") }
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(dimens.sectionSpacing))
+        }
+        if (latestSeries.isNotEmpty()) {
+            ContentRail(stringResource(R.string.section_latest_series), dimens.screenPadding) {
+                items(latestSeries, key = Series::id) { series ->
+                    HomeLandscapeMediaCard(
+                        title = series.name,
+                        artworkUrl = series.backdropUrl.ifBlank { series.posterUrl },
+                        year = series.year,
+                        genre = series.genre,
+                        isSeries = true,
+                        isTv = false,
+                        onClick = { onContentClick(series.id, "SERIES") }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MobileHomeTopBar(
+    isTablet: Boolean,
+    onSearch: () -> Unit,
+    onProfile: () -> Unit
+) {
+    val dimens = LocalImaxDimens.current
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(64.dp)
+            .padding(horizontal = dimens.screenPadding, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Image(
+            painter = painterResource(R.mipmap.ic_launcher_foreground),
+            contentDescription = stringResource(R.string.app_name),
+            modifier = Modifier.size(if (isTablet) 56.dp else 48.dp)
+        )
+        Spacer(Modifier.weight(1f))
+        OutlinedButton(
+            onClick = onSearch,
+            modifier = Modifier
+                .width(if (isTablet) 360.dp else 128.dp)
+                .height(48.dp),
+            shape = RoundedCornerShape(22.dp),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = ImaxColors.TextSecondary),
+            border = BorderStroke(1.dp, ImaxColors.CardBorder),
+            contentPadding = PaddingValues(horizontal = 14.dp)
+        ) {
+            Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = if (isTablet) stringResource(R.string.search_hint) else stringResource(R.string.search),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.labelMedium
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Surface(
+            onClick = onProfile,
+            modifier = Modifier.size(48.dp),
+            shape = RoundedCornerShape(22.dp),
+            color = ImaxColors.SurfaceElevated,
+            border = BorderStroke(2.dp, ImaxColors.SelectedBorder)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    Icons.Filled.AccountCircle,
+                    contentDescription = stringResource(R.string.settings),
+                    tint = ImaxColors.TextPrimary,
+                    modifier = Modifier.size(28.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeBrowseShortcuts(
+    onMovies: () -> Unit,
+    onSeries: () -> Unit,
+    onFavorites: () -> Unit
+) {
+    val dimens = LocalImaxDimens.current
+    SectionHeader(
+        title = stringResource(R.string.categories),
+        modifier = Modifier.padding(horizontal = dimens.screenPadding)
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = dimens.screenPadding),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        HomeBrowseShortcut(
+            title = stringResource(R.string.movies),
+            icon = Icons.Filled.Movie,
+            onClick = onMovies,
+            modifier = Modifier.weight(1f)
+        )
+        HomeBrowseShortcut(
+            title = stringResource(R.string.series),
+            icon = Icons.Filled.Tv,
+            onClick = onSeries,
+            modifier = Modifier.weight(1f),
+            selected = true
+        )
+        HomeBrowseShortcut(
+            title = stringResource(R.string.favorites),
+            icon = Icons.Filled.Favorite,
+            onClick = onFavorites,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun HomeBrowseShortcut(
+    title: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    selected: Boolean = false
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 50.dp),
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) ImaxColors.SurfaceSelected else ImaxColors.CardBackground,
+        border = BorderStroke(
+            width = if (selected) 2.dp else 1.dp,
+            color = if (selected) ImaxColors.SelectedBorder else ImaxColors.CardBorder
+        )
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) ImaxColors.Secondary else ImaxColors.Primary,
+                modifier = Modifier.size(22.dp)
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelMedium,
+                color = ImaxColors.TextPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -443,6 +629,7 @@ private fun MobileHomeContent(
 @Composable
 private fun TvHeroBanner(
     state: HomeState,
+    onSearch: () -> Unit,
     onPlay: (String, String, Long, String, Long) -> Unit,
     onDetail: (Long, String) -> Unit
 ) {
@@ -450,129 +637,221 @@ private fun TvHeroBanner(
     val dimens = LocalImaxDimens.current
 
     Box(
-        modifier = Modifier.fillMaxWidth().height(dimens.bannerHeight)
-            .padding(horizontal = dimens.screenPadding)
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(284.dp)
     ) {
-        GlassCard(modifier = Modifier.fillMaxSize()) {
-            Row(modifier = Modifier.fillMaxSize()) {
-                PosterImage(
-                    url = featured.posterUrl,
-                    contentDescription = featured.name,
-                    modifier = Modifier.width(dimens.posterWidth).fillMaxHeight()
-                        .clip(RoundedCornerShape(12.dp))
-                )
-                Column(
-                    modifier = Modifier.weight(1f).padding(start = 16.dp).fillMaxHeight(),
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Text(text = featured.name, style = MaterialTheme.typography.headlineMedium,
-                        color = ImaxColors.TextPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        if (featured.year > 0) Text(featured.year.toString(), style = MaterialTheme.typography.bodyMedium, color = ImaxColors.TextSecondary)
-                        if (featured.rating > 0) Text("⭐ ${String.format(Locale.getDefault(), "%.1f", featured.rating)}", style = MaterialTheme.typography.bodyMedium, color = ImaxColors.RatingStarColor)
-                        if (featured.genre.isNotBlank()) Text(featured.genre.take(30), style = MaterialTheme.typography.bodyMedium, color = ImaxColors.TextSecondary)
-                    }
-                    if (featured.plot.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(featured.plot, style = MaterialTheme.typography.bodySmall, color = ImaxColors.TextTertiary, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                    }
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        GradientButton(text = stringResource(R.string.action_play), icon = Icons.Filled.PlayArrow,
-                            onClick = { onPlay(featured.streamUrl, featured.name, featured.id, "MOVIE", featured.lastPosition) })
-                        ImaxOutlinedButton(
-                            text = stringResource(R.string.action_details),
-                            icon = Icons.Filled.Info,
-                            onClick = { onDetail(featured.id, "MOVIE") }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(ImaxColors.CardBackground)
+        ) {
+            PosterImage(
+                url = featured.backdropUrl.ifBlank { featured.posterUrl },
+                contentDescription = featured.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.horizontalGradient(
+                            0f to ImaxColors.Background.copy(alpha = 0.98f),
+                            0.58f to ImaxColors.Background.copy(alpha = 0.78f),
+                            1f to Color.Transparent
                         )
-                    }
-                }
-            }
+                    )
+            )
+            HeroCopy(
+                featured = featured,
+                onPlay = onPlay,
+                onDetail = onDetail,
+                isTv = true,
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .widthIn(max = 720.dp)
+                    .padding(start = dimens.screenPadding, top = 28.dp, bottom = 14.dp)
+            )
+
+            A2ActionButton(
+                text = stringResource(R.string.nav_search),
+                onClick = onSearch,
+                icon = Icons.Filled.Search,
+                variant = A2ActionVariant.Secondary,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 28.dp, end = 160.dp)
+                    .width(292.dp)
+            )
         }
     }
 }
 
-// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-// Mobile Hero Banner — stacked Column for portrait, Row for landscape
-// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
 @Composable
-private fun MobileHeroBanner(
+private fun AdaptiveHomeHero(
     state: HomeState,
+    isTablet: Boolean,
     isLandscape: Boolean,
     onPlay: (String, String, Long, String, Long) -> Unit,
     onDetail: (Long, String) -> Unit
 ) {
     val featured = state.latestMovies.firstOrNull() ?: state.allMovies.firstOrNull() ?: return
     val dimens = LocalImaxDimens.current
+    val expandedLayout = isTablet || isLandscape
 
-    Box(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = dimens.screenPadding)
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = dimens.screenPadding)
+            .height(if (isTablet) 288.dp else if (expandedLayout) 232.dp else 196.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = ImaxColors.CardBackground,
+        border = BorderStroke(1.dp, ImaxColors.CardBorder)
     ) {
-        GlassCard(modifier = Modifier.fillMaxWidth()) {
-            if (isLandscape) {
-                // Landscape: horizontal layout
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    PosterImage(
-                        url = featured.posterUrl,
-                        contentDescription = featured.name,
-                        modifier = Modifier.width(140.dp).aspectRatio(2f / 3f)
-                            .clip(RoundedCornerShape(12.dp))
-                    )
-                    Spacer(modifier = Modifier.width(16.dp))
-                    MobileHeroBannerInfo(featured, onPlay, onDetail)
-                }
-            } else {
-                // Portrait: stacked vertical layout
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    // Backdrop image
+        if (expandedLayout) {
+            Row(modifier = Modifier.fillMaxSize()) {
+                HeroCopy(
+                    featured = featured,
+                    onPlay = onPlay,
+                    onDetail = onDetail,
+                    isTv = false,
+                    modifier = Modifier
+                        .weight(0.42f)
+                        .fillMaxHeight()
+                        .padding(if (isTablet) 24.dp else 16.dp)
+                )
+                Box(modifier = Modifier.weight(0.58f).fillMaxHeight()) {
                     PosterImage(
                         url = featured.backdropUrl.ifBlank { featured.posterUrl },
                         contentDescription = featured.name,
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxWidth().height(160.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                        modifier = Modifier.fillMaxSize()
                     )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    MobileHeroBannerInfo(featured, onPlay, onDetail)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(ImaxColors.CardBackground, Color.Transparent)
+                                )
+                            )
+                    )
                 }
+            }
+        } else {
+            Box(modifier = Modifier.fillMaxSize()) {
+                PosterImage(
+                    url = featured.backdropUrl.ifBlank { featured.posterUrl },
+                    contentDescription = featured.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.horizontalGradient(
+                                0f to ImaxColors.Background.copy(alpha = 0.96f),
+                                0.7f to ImaxColors.Background.copy(alpha = 0.46f),
+                                1f to Color.Transparent
+                            )
+                        )
+                )
+                HeroCopy(
+                    featured = featured,
+                    onPlay = onPlay,
+                    onDetail = onDetail,
+                    isTv = false,
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .fillMaxWidth(0.76f)
+                        .padding(16.dp)
+                )
             }
         }
     }
 }
 
 @Composable
-private fun MobileHeroBannerInfo(
+private fun HeroCopy(
     featured: Movie,
     onPlay: (String, String, Long, String, Long) -> Unit,
-    onDetail: (Long, String) -> Unit
+    onDetail: (Long, String) -> Unit,
+    isTv: Boolean,
+    modifier: Modifier = Modifier
 ) {
-    Column {
-        Text(text = featured.name, style = MaterialTheme.typography.titleLarge,
-            color = ImaxColors.TextPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Surface(
+            color = ImaxColors.Primary,
+            shape = RoundedCornerShape(if (isTv) 10.dp else 8.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.a2_featured),
+                style = if (isTv) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelSmall,
+                color = ImaxColors.TextOnPrimary,
+                modifier = Modifier.padding(
+                    horizontal = if (isTv) 12.dp else 8.dp,
+                    vertical = if (isTv) 6.dp else 3.dp
+                )
+            )
+        }
+        Spacer(modifier = Modifier.height(if (isTv) 8.dp else 4.dp))
+        Text(
+            text = featured.name,
+            style = if (isTv) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.headlineSmall,
+            color = ImaxColors.TextPrimary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
         Spacer(modifier = Modifier.height(4.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (featured.year > 0) Text(featured.year.toString(), style = MaterialTheme.typography.bodySmall, color = ImaxColors.TextSecondary)
-            if (featured.rating > 0) Text("⭐ ${String.format(Locale.getDefault(), "%.1f", featured.rating)}", style = MaterialTheme.typography.bodySmall, color = ImaxColors.RatingStarColor)
+            if (featured.genre.isNotBlank()) {
+                Text(
+                    featured.genre.take(30),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ImaxColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (featured.year > 0) {
+                Text(
+                    featured.year.toString(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ImaxColors.TextSecondary
+                )
+            }
         }
         if (featured.plot.isNotBlank()) {
             Spacer(modifier = Modifier.height(4.dp))
-            Text(featured.plot, style = MaterialTheme.typography.bodySmall, color = ImaxColors.TextTertiary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(
+                featured.plot,
+                style = MaterialTheme.typography.bodySmall,
+                color = ImaxColors.TextSecondary,
+                maxLines = if (isTv) 2 else 2,
+                overflow = TextOverflow.Ellipsis
+            )
         }
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(if (isTv) 16.dp else 8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GradientButton(text = stringResource(R.string.action_play), icon = Icons.Filled.PlayArrow,
-                onClick = { onPlay(featured.streamUrl, featured.name, featured.id, "MOVIE", featured.lastPosition) })
-            OutlinedButton(
-                onClick = { onDetail(featured.id, "MOVIE") },
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = ImaxColors.TextPrimary),
-                border = BorderStroke(1.dp, ImaxColors.GlassBorder)
-            ) {
-                Icon(Icons.Filled.Info, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(stringResource(R.string.action_details), style = MaterialTheme.typography.labelMedium)
-            }
+            GradientButton(
+                text = stringResource(R.string.action_play),
+                icon = Icons.Filled.PlayArrow,
+                isTv = isTv,
+                onClick = {
+                    onPlay(featured.streamUrl, featured.name, featured.id, "MOVIE", featured.lastPosition)
+                }
+            )
+            ImaxOutlinedButton(
+                text = stringResource(R.string.action_details),
+                icon = Icons.Filled.Info,
+                isTv = isTv,
+                onClick = { onDetail(featured.id, "MOVIE") }
+            )
         }
     }
 }
@@ -580,6 +859,47 @@ private fun MobileHeroBannerInfo(
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // Shared composables
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+@Composable
+private fun HomeLandscapeMediaCard(
+    title: String,
+    artworkUrl: String,
+    year: Int,
+    genre: String,
+    isSeries: Boolean,
+    isTv: Boolean,
+    modifier: Modifier = Modifier,
+    onArtworkError: () -> Unit = {},
+    onClick: () -> Unit
+) {
+    val dimens = LocalImaxDimens.current
+    val width = when {
+        isTv -> 272.dp
+        dimens.cardWidth >= 200.dp -> 220.dp
+        else -> 160.dp
+    }
+    A2ContentCard(
+        kind = A2ContentCardKind.Landscape,
+        title = title,
+        subtitle = genre.takeIf(String::isNotBlank),
+        metadata = year.takeIf { it > 0 }?.toString(),
+        badgeText = stringResource(
+            if (isSeries) R.string.player_content_series else R.string.player_content_movie
+        ),
+        modifier = modifier.width(width),
+        onClick = onClick,
+        artworkContentDescription = title,
+        artwork = {
+            PosterImage(
+                url = artworkUrl,
+                contentDescription = title,
+                contentScale = ContentScale.Crop,
+                onError = onArtworkError,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    )
+}
 
 @Composable
 private fun ContentRail(
@@ -611,7 +931,11 @@ private fun ContinueWatchingCard(
     LaunchedEffect(isFocused, item.id, item.contentId, item.contentType) {
         if (isFocused) onFocus()
     }
-    val width = if (isTv) 240.dp else 184.dp
+    val width = when {
+        isTv -> 272.dp
+        dimens.cardWidth >= 200.dp -> 220.dp
+        else -> 160.dp
+    }
     val title = remember(item) { item.seriesName.ifBlank { item.title } }
     val subtitle = remember(item) { continueWatchingSubtitle(item) }
     val progressLabel = remember(item) { continueWatchingProgressLabel(item) }
@@ -622,24 +946,24 @@ private fun ContinueWatchingCard(
             isFocused = isFocused,
             defaultSurface = ImaxColors.CardBackground,
             selectedSurface = ImaxColors.CardBackground,
-            focusedSurface = ImaxColors.SurfaceElevated,
-            selectedFocusedSurface = Color(0xFF5C3C2C)
+            focusedSurface = ImaxColors.SurfaceFocus,
+            selectedFocusedSurface = ImaxColors.SurfaceFocus
         )
     } else null
 
     val scale by animateFloatAsState(
-        targetValue = tvFocusState?.scale ?: if (isFocused) 1.02f else 1f,
-        animationSpec = tween(180),
+        targetValue = tvFocusState?.scale ?: if (isFocused) A2Motion.FocusScale else 1f,
+        animationSpec = tween(A2Motion.StandardMillis),
         label = "continueWatchingScale"
     )
     val borderWidth by animateDpAsState(
         targetValue = tvFocusState?.borderWidth ?: if (isFocused) dimens.focusBorderWidth else 0.dp,
-        animationSpec = tween(180),
+        animationSpec = tween(A2Motion.StandardMillis),
         label = "continueWatchingBorder"
     )
     val backgroundColor by animateColorAsState(
         targetValue = tvFocusState?.backgroundColor ?: if (isFocused) ImaxColors.SurfaceVariant else ImaxColors.CardBackground,
-        animationSpec = tween(180),
+        animationSpec = tween(A2Motion.StandardMillis),
         label = "continueWatchingBackground"
     )
     val borderColor = tvFocusState?.borderColor ?: ImaxColors.FocusBorder
@@ -675,7 +999,7 @@ private fun ContinueWatchingCard(
                 onClick = onClick
             )
     ) {
-        Box(modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
+        Box(modifier = Modifier.fillMaxWidth().height(if (isTv) 104.dp else 80.dp)) {
             PosterImage(url = item.posterUrl, contentDescription = item.title, modifier = Modifier.fillMaxSize())
             Box(
                 modifier = Modifier
@@ -807,6 +1131,32 @@ private fun ChannelCard(
     modifier: Modifier = Modifier
 ) {
     val dimens = LocalImaxDimens.current
+
+    if (isTv) {
+        A2ContentCard(
+            kind = A2ContentCardKind.Landscape,
+            title = channel.name,
+            subtitle = channel.groupTitle.takeIf(String::isNotBlank),
+            badgeText = stringResource(R.string.player_content_live),
+            badgeTone = A2BadgeTone.Primary,
+            onClick = onClick,
+            artworkContentDescription = channel.name,
+            artwork = {
+                PosterImage(
+                    url = channel.logoUrl,
+                    contentDescription = channel.name,
+                    contentScale = ContentScale.Fit,
+                    fallbackStyle = ArtworkFallbackStyle.Channel,
+                    modifier = Modifier.fillMaxSize().padding(18.dp)
+                )
+            },
+            modifier = modifier
+                .width(272.dp)
+                .onFocusChanged { if (it.isFocused) onFocus() }
+        )
+        return
+    }
+
     val interactionSource = remember(channel.id) { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
     LaunchedEffect(isFocused, channel.id) {
@@ -818,39 +1168,45 @@ private fun ChannelCard(
             isFocused = isFocused,
             defaultSurface = ImaxColors.CardBackground,
             selectedSurface = ImaxColors.CardBackground,
-            focusedSurface = ImaxColors.SurfaceElevated,
-            selectedFocusedSurface = Color(0xFF5C3C2C)
+            focusedSurface = ImaxColors.SurfaceFocus,
+            selectedFocusedSurface = ImaxColors.SurfaceFocus
         )
     } else null
 
     val scale by animateFloatAsState(
-        targetValue = tvFocusState?.scale ?: if (isFocused) 1.02f else 1f,
-        animationSpec = tween(180),
+        targetValue = tvFocusState?.scale ?: if (isFocused) A2Motion.FocusScale else 1f,
+        animationSpec = tween(A2Motion.StandardMillis),
         label = "channelScale"
     )
     val borderWidth by animateDpAsState(
         targetValue = tvFocusState?.borderWidth ?: if (isFocused) dimens.focusBorderWidth else 0.dp,
-        animationSpec = tween(180),
+        animationSpec = tween(A2Motion.StandardMillis),
         label = "channelBorder"
     )
     val backgroundColor by animateColorAsState(
         targetValue = tvFocusState?.backgroundColor ?: if (isFocused) ImaxColors.SurfaceVariant else ImaxColors.CardBackground,
-        animationSpec = tween(180),
+        animationSpec = tween(A2Motion.StandardMillis),
         label = "channelBackground"
     )
     val borderColor = tvFocusState?.borderColor ?: ImaxColors.FocusBorder
+    val width = when {
+        isTv -> 300.dp
+        dimens.cardWidth >= 200.dp -> 360.dp
+        else -> 328.dp
+    }
 
     Box(
         modifier = modifier
-            .width(if (isTv) 160.dp else 110.dp)
+            .width(width)
+            .height(112.dp)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
             }
     ) {
-        Column(
+        Row(
             modifier = Modifier
-                .fillMaxWidth()
+                .fillMaxSize()
                 .clip(RoundedCornerShape(dimens.borderRadius))
                 .background(backgroundColor)
                 .then(
@@ -858,7 +1214,8 @@ private fun ChannelCard(
                         Modifier.shadow(
                             elevation = tvFocusState.shadowElevation,
                             shape = RoundedCornerShape(dimens.borderRadius),
-                            spotColor = ImaxColors.Primary.copy(alpha = 0.75f)
+                            ambientColor = tvFocusState.glowColor,
+                            spotColor = tvFocusState.glowColor
                         )
                     } else {
                         Modifier
@@ -873,45 +1230,86 @@ private fun ChannelCard(
                     interactionSource = interactionSource,
                     indication = if (isTv) null else LocalIndication.current,
                     onClick = onClick
-                )
-                .padding(12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                ),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            PosterImage(
-                url = channel.logoUrl,
-                contentDescription = channel.name,
-                contentScale = ContentScale.Fit,
+            Box(
                 modifier = Modifier
-                    .size(if (isTv) 64.dp else 48.dp)
-                    .clip(RoundedCornerShape(8.dp))
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = channel.name,
-                style = MaterialTheme.typography.titleSmall,
-                color = if (isTv && isFocused) Color.White else ImaxColors.TextPrimary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center
-            )
+                    .width(104.dp)
+                    .fillMaxHeight()
+                    .background(ImaxColors.SurfaceElevated),
+                contentAlignment = Alignment.Center
+            ) {
+                PosterImage(
+                    url = channel.logoUrl,
+                    contentDescription = channel.name,
+                    contentScale = ContentScale.Fit,
+                    fallbackStyle = ArtworkFallbackStyle.Channel,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(16.dp)
+                )
+                Surface(
+                    modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
+                    shape = RoundedCornerShape(8.dp),
+                    color = ImaxColors.Primary
+                ) {
+                    Text(
+                        text = stringResource(R.string.player_content_live),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ImaxColors.TextOnPrimary,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = channel.name,
+                    style = if (isTv) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleSmall,
+                    color = ImaxColors.TextPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (channel.groupTitle.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = channel.groupTitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ImaxColors.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(ImaxColors.CardBorder)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.38f)
+                            .fillMaxHeight()
+                            .background(ImaxColors.Primary)
+                    )
+                }
+            }
         }
 
         if (isTv && isFocused) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(7.dp)
-                    .width(7.dp)
-                    .height(54.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(ImaxColors.Primary)
-            )
-
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(8.dp)
-                    .size(12.dp)
+                    .padding(start = 4.dp)
+                    .width(6.dp)
+                    .height(56.dp)
                     .clip(RoundedCornerShape(999.dp))
                     .background(ImaxColors.Primary)
             )

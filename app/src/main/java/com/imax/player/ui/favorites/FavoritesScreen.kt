@@ -40,6 +40,7 @@ import com.imax.player.core.model.Channel
 import com.imax.player.core.model.Movie
 import com.imax.player.core.model.Series
 import com.imax.player.ui.components.PosterImage
+import com.imax.player.ui.components.ArtworkFallbackStyle
 import com.imax.player.ui.components.a2.A2Badge
 import com.imax.player.ui.components.a2.A2BadgeTone
 import com.imax.player.ui.components.a2.A2ContentCard
@@ -367,18 +368,15 @@ private fun FavoriteChannelCard(
         contentDescription = contentDescription,
         onClick = onClick,
         modifier = modifier.fillMaxWidth(),
-        artwork = if (isUsableArtworkUrl(channel.logoUrl)) {
-            {
-                PosterImage(
-                    url = channel.logoUrl,
-                    contentDescription = channel.name,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clearAndSetSemantics { }
-                )
-            }
-        } else {
-            null
+        artwork = {
+            PosterImage(
+                url = channel.logoUrl,
+                contentDescription = channel.name,
+                fallbackStyle = ArtworkFallbackStyle.Channel,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clearAndSetSemantics { }
+            )
         }
     )
 }

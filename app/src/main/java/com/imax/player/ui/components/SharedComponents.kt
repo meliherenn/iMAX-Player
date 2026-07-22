@@ -49,6 +49,7 @@ import com.imax.player.core.designsystem.theme.ImaxColors
 import com.imax.player.core.designsystem.theme.LocalImaxDimens
 import com.imax.player.ui.components.a2.A2ActionButton
 import com.imax.player.ui.components.a2.A2ActionVariant
+import com.imax.player.ui.components.a2.A2ArtworkFallback
 import com.imax.player.ui.components.a2.A2StatusSurface
 import com.imax.player.ui.components.a2.A2StatusType
 import java.util.Locale
@@ -275,6 +276,7 @@ fun PosterImage(
     contentDescription: String,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
+    fallbackStyle: ArtworkFallbackStyle = ArtworkFallbackStyle.Cinematic,
     onError: () -> Unit = {}
 ) {
     val safeUrl = url.takeIf(::isUsableArtworkUrl)
@@ -302,46 +304,85 @@ fun PosterImage(
         } else if (safeUrl == null || hasImageError) {
             PosterFallback(
                 title = contentDescription.takeIf { it.isNotBlank() && !it.equals("Backdrop", ignoreCase = true) },
+                style = fallbackStyle,
                 modifier = Modifier.fillMaxSize()
             )
         }
     }
 }
 
+enum class ArtworkFallbackStyle {
+    Cinematic,
+    Channel
+}
+
 @Composable
-private fun PosterFallback(title: String?, modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier
-            .background(
-                Brush.verticalGradient(
+private fun PosterFallback(
+    title: String?,
+    style: ArtworkFallbackStyle,
+    modifier: Modifier = Modifier
+) {
+    if (style == ArtworkFallbackStyle.Channel) {
+        val safeTitle = title.orEmpty()
+        val hue = remember(safeTitle) {
+            (safeTitle.hashCode().and(Int.MAX_VALUE) % 360).toFloat()
+        }
+        val monogram = remember(safeTitle) { channelMonogram(safeTitle) }
+        Box(
+            modifier = modifier.background(
+                Brush.linearGradient(
                     colors = listOf(
-                        ImaxColors.SurfaceElevated,
-                        ImaxColors.SurfaceVariant.copy(alpha = 0.72f)
+                        Color.hsv(hue, 0.58f, 0.50f),
+                        Color.hsv((hue + 28f) % 360f, 0.72f, 0.24f)
                     )
                 )
+            ),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = monogram,
+                color = Color.White,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.Black,
+                maxLines = 1
             )
-            .padding(10.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(
-                imageVector = Icons.Filled.Movie,
-                contentDescription = null,
-                tint = ImaxColors.TextTertiary.copy(alpha = 0.75f),
-                modifier = Modifier.size(28.dp)
-            )
-            if (!title.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = ImaxColors.TextSecondary,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
         }
+        return
     }
+
+    Box(
+        modifier = modifier.background(ImaxColors.SurfaceElevated)
+    ) {
+        A2ArtworkFallback(
+            seed = title.orEmpty(),
+            modifier = Modifier.fillMaxSize()
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color.Transparent,
+                        1f to ImaxColors.Background.copy(alpha = 0.30f)
+                    )
+                )
+        )
+    }
+}
+
+private fun channelMonogram(title: String): String {
+    val ignored = setOf(
+        "TR", "TV", "HD", "FHD", "UHD", "SD", "4K", "RAW", "HEVC", "VIP", "YEDEK"
+    )
+    val tokens = title
+        .uppercase(Locale.ROOT)
+        .replace(Regex("[^A-Z0-9ÇĞİÖŞÜ]+"), " ")
+        .split(' ')
+        .filter { token -> token.isNotBlank() && token !in ignored }
+    return tokens
+        .take(3)
+        .joinToString("") { token -> token.take(1) }
+        .ifBlank { "TV" }
 }
 
 @Composable

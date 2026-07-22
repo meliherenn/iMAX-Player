@@ -6,22 +6,15 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
@@ -35,6 +28,12 @@ import com.imax.player.core.model.*
 import com.imax.player.data.repository.ContentRepository
 import com.imax.player.data.repository.PlaylistRepository
 import com.imax.player.ui.components.*
+import com.imax.player.ui.components.a2.A2ActionButton
+import com.imax.player.ui.components.a2.A2ActionVariant
+import com.imax.player.ui.components.a2.A2BadgeTone
+import com.imax.player.ui.components.a2.A2ContentCard
+import com.imax.player.ui.components.a2.A2ContentCardKind
+import com.imax.player.ui.components.a2.A2SearchField
 import com.imax.player.ui.navigation.Routes
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.async
@@ -277,36 +276,32 @@ private fun TvSearchContent(
         runCatching { searchFocusRequester.requestFocus() }
     }
 
-    Column(modifier = Modifier.fillMaxSize().padding(dimens.screenPadding)) {
-        OutlinedTextField(
-            value = state.query,
-            onValueChange = { viewModel.updateQuery(it) },
-            label = { Text(stringResource(R.string.search)) },
-            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-            trailingIcon = {
-                if (state.query.isNotBlank()) {
-                    IconButton(onClick = { viewModel.updateQuery("") }) {
-                        Icon(Icons.Filled.Clear, contentDescription = "Clear")
-                    }
-                }
-            },
-            singleLine = true,
-            modifier = Modifier
-                .fillMaxWidth()
-                .focusRequester(searchFocusRequester),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = ImaxColors.Primary,
-                unfocusedBorderColor = ImaxColors.CardBorder,
-                focusedLabelColor = ImaxColors.Primary,
-                cursorColor = ImaxColors.Primary,
-                focusedTextColor = ImaxColors.TextPrimary,
-                unfocusedTextColor = ImaxColors.TextPrimary
-            ),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search)
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(start = dimens.screenPadding, top = 40.dp, end = dimens.screenPadding)
+    ) {
+        Text(
+            text = stringResource(R.string.search),
+            style = MaterialTheme.typography.headlineLarge,
+            color = ImaxColors.TextPrimary
         )
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(16.dp))
+        A2SearchField(
+            query = state.query,
+            onQueryChange = viewModel::updateQuery,
+            label = stringResource(R.string.search),
+            placeholder = stringResource(R.string.search_hint),
+            clearContentDescription = stringResource(R.string.action_clear_search),
+            onSearch = {},
+            modifier = Modifier
+                .width(900.dp)
+                .heightIn(min = dimens.touchTargetMin)
+                .focusRequester(searchFocusRequester)
+        )
+        Spacer(modifier = Modifier.height(16.dp))
         SearchFilterChips(state, viewModel)
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(20.dp))
         SearchResults(state, dimens.gridColumns, true, onContentClick, onPlayContent)
     }
 }
@@ -320,7 +315,6 @@ private fun MobileSearchContent(
 ) {
     val dimens = LocalImaxDimens.current
     val config = LocalConfiguration.current
-    val columns = if (config.screenWidthDp > 600) 4 else if (config.screenWidthDp > 400) 3 else 2
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val searchFocusRequester = remember { FocusRequester() }
@@ -338,38 +332,26 @@ private fun MobileSearchContent(
             modifier = Modifier.padding(horizontal = dimens.screenPadding))
         Spacer(modifier = Modifier.height(12.dp))
 
-        OutlinedTextField(
-            value = state.query,
-            onValueChange = { viewModel.updateQuery(it) },
-            placeholder = { Text(stringResource(R.string.search_hint)) },
-            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-            trailingIcon = {
-                if (state.query.isNotBlank()) {
-                    IconButton(onClick = { viewModel.updateQuery("") }) {
-                        Icon(Icons.Filled.Clear, contentDescription = "Clear")
-                    }
-                }
-            },
-            singleLine = true,
+        A2SearchField(
+            query = state.query,
+            onQueryChange = viewModel::updateQuery,
+            label = stringResource(R.string.search),
+            placeholder = stringResource(R.string.search_hint),
+            clearContentDescription = stringResource(R.string.action_clear_search),
+            onSearch = { focusManager.clearFocus() },
             modifier = Modifier
-                .fillMaxWidth()
                 .padding(horizontal = dimens.screenPadding)
+                .then(
+                    if (config.smallestScreenWidthDp >= 600) Modifier.width(872.dp)
+                    else Modifier.fillMaxWidth()
+                )
+                .heightIn(min = dimens.touchTargetMin)
                 .focusRequester(searchFocusRequester),
-            shape = RoundedCornerShape(12.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = ImaxColors.Primary,
-                unfocusedBorderColor = ImaxColors.CardBorder,
-                focusedTextColor = ImaxColors.TextPrimary,
-                unfocusedTextColor = ImaxColors.TextPrimary,
-                cursorColor = ImaxColors.Primary
-            ),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() })
         )
         Spacer(modifier = Modifier.height(10.dp))
         SearchFilterChips(state, viewModel, Modifier.padding(horizontal = dimens.screenPadding))
         Spacer(modifier = Modifier.height(8.dp))
-        SearchResults(state, columns, false, onContentClick, onPlayContent)
+        SearchResults(state, dimens.gridColumns, false, onContentClick, onPlayContent)
     }
 }
 
@@ -381,24 +363,36 @@ private fun SearchFilterChips(
 ) {
     LazyRow(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
-            FilterChip(selected = state.contentTypeFilter == null, onClick = { viewModel.setFilter(null) },
-                label = { Text(stringResource(R.string.category_all)) }, colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = ImaxColors.Primary.copy(alpha = 0.2f), selectedLabelColor = ImaxColors.Primary))
+            A2ActionButton(
+                text = stringResource(R.string.category_all),
+                onClick = { viewModel.setFilter(null) },
+                variant = A2ActionVariant.Ghost,
+                selected = state.contentTypeFilter == null
+            )
         }
         item {
-            FilterChip(selected = state.contentTypeFilter == ContentType.LIVE, onClick = { viewModel.setFilter(ContentType.LIVE) },
-                label = { Text(stringResource(R.string.live_tv)) }, colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = ImaxColors.Primary.copy(alpha = 0.2f), selectedLabelColor = ImaxColors.Primary))
+            A2ActionButton(
+                text = stringResource(R.string.live_tv),
+                onClick = { viewModel.setFilter(ContentType.LIVE) },
+                variant = A2ActionVariant.Ghost,
+                selected = state.contentTypeFilter == ContentType.LIVE
+            )
         }
         item {
-            FilterChip(selected = state.contentTypeFilter == ContentType.MOVIE, onClick = { viewModel.setFilter(ContentType.MOVIE) },
-                label = { Text(stringResource(R.string.movies)) }, colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = ImaxColors.Primary.copy(alpha = 0.2f), selectedLabelColor = ImaxColors.Primary))
+            A2ActionButton(
+                text = stringResource(R.string.movies),
+                onClick = { viewModel.setFilter(ContentType.MOVIE) },
+                variant = A2ActionVariant.Ghost,
+                selected = state.contentTypeFilter == ContentType.MOVIE
+            )
         }
         item {
-            FilterChip(selected = state.contentTypeFilter == ContentType.SERIES, onClick = { viewModel.setFilter(ContentType.SERIES) },
-                label = { Text(stringResource(R.string.series)) }, colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = ImaxColors.Primary.copy(alpha = 0.2f), selectedLabelColor = ImaxColors.Primary))
+            A2ActionButton(
+                text = stringResource(R.string.series),
+                onClick = { viewModel.setFilter(ContentType.SERIES) },
+                variant = A2ActionVariant.Ghost,
+                selected = state.contentTypeFilter == ContentType.SERIES
+            )
         }
     }
 }
@@ -418,7 +412,7 @@ private fun SearchResults(
             LinearProgressIndicator(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = dimens.screenPadding),
+                    .padding(horizontal = if (isTv) 0.dp else dimens.screenPadding),
                 color = ImaxColors.Primary,
                 trackColor = ImaxColors.SurfaceVariant
             )
@@ -433,17 +427,29 @@ private fun SearchResults(
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(columns),
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = dimens.screenPadding, vertical = 8.dp),
+                    contentPadding = PaddingValues(
+                        horizontal = if (isTv) 0.dp else dimens.screenPadding,
+                        vertical = 8.dp
+                    ),
                     horizontalArrangement = Arrangement.spacedBy(dimens.cardSpacing),
                     verticalArrangement = Arrangement.spacedBy(dimens.cardSpacing)
                 ) {
                     items(state.results, key = { "${it.contentType.name}-${it.id}" }) { result ->
-                        ContentPosterCard(
-                            title = result.title,
-                            posterUrl = result.posterUrl,
-                            rating = result.rating,
-                            year = result.year,
-                            isTv = isTv,
+                        val compactLandscape = !isTv && columns == 2
+                        SearchResultCard(
+                            result = result,
+                            compactLandscape = compactLandscape,
+                            modifier = when {
+                                isTv -> Modifier
+                                    .width(216.dp)
+                                    .height(348.dp)
+                                columns >= 4 -> Modifier
+                                    .width(206.dp)
+                                    .height(264.dp)
+                                else -> Modifier
+                                    .fillMaxWidth()
+                                    .height(140.dp)
+                            },
                             onClick = {
                                 when (result.contentType) {
                                     ContentType.LIVE -> onPlayContent(result.streamUrl, result.title, result.id, "LIVE")
@@ -456,4 +462,43 @@ private fun SearchResults(
             }
         }
     }
+}
+
+@Composable
+private fun SearchResultCard(
+    result: SearchResult,
+    compactLandscape: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val metadata = remember(result.year, result.rating) {
+        buildList {
+            if (result.year > 0) add(result.year.toString())
+            if (result.rating > 0.0) add(String.format(Locale.US, "%.1f", result.rating))
+        }.joinToString(" • ").takeIf { it.isNotBlank() }
+    }
+    val kind = when {
+        compactLandscape -> A2ContentCardKind.Landscape
+        result.contentType == ContentType.SERIES -> A2ContentCardKind.Series
+        else -> A2ContentCardKind.Movie
+    }
+
+    A2ContentCard(
+        kind = kind,
+        title = result.title,
+        subtitle = result.genre.takeIf { it.isNotBlank() },
+        metadata = metadata,
+        badgeText = if (result.contentType == ContentType.LIVE) stringResource(R.string.live_tv) else null,
+        badgeTone = A2BadgeTone.Primary,
+        contentDescription = result.title,
+        onClick = onClick,
+        modifier = modifier,
+        artwork = {
+            PosterImage(
+                url = result.posterUrl,
+                contentDescription = result.title,
+                modifier = Modifier.matchParentSize()
+            )
+        }
+    )
 }

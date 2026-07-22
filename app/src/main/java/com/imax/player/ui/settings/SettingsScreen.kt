@@ -26,6 +26,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.os.LocaleListCompat
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -38,6 +40,8 @@ import com.imax.player.core.datastore.AppSettings
 import com.imax.player.core.datastore.SettingsDataStore
 import com.imax.player.core.designsystem.theme.ImaxColors
 import com.imax.player.core.designsystem.theme.LocalImaxDimens
+import com.imax.player.core.designsystem.theme.A2Shape
+import com.imax.player.core.designsystem.theme.A2Spacing
 import com.imax.player.core.model.PlayerEngineType
 
 import com.imax.player.core.player.AspectRatioMode
@@ -47,6 +51,10 @@ import com.imax.player.core.player.VideoQualityMode
 import com.imax.player.data.repository.ContentRepository
 import com.imax.player.data.repository.PlaylistRepository
 import com.imax.player.ui.components.*
+import com.imax.player.ui.components.a2.A2ActionButton
+import com.imax.player.ui.components.a2.A2ActionVariant
+import com.imax.player.ui.components.a2.A2BooleanSettingRow
+import com.imax.player.ui.components.a2.A2DialogShell
 import com.imax.player.ui.navigation.Routes
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.*
@@ -601,69 +609,34 @@ private fun SettingsContent(
     // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     // Exit playlist confirm dialog
     // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-    if (showExitDialog) {
-        AlertDialog(
-            onDismissRequest = { showExitDialog = false },
-            title = { Text(stringResource(R.string.nav_exit_playlist)) },
-            text = {
-                Text(
-                    stringResource(R.string.settings_exit_playlist_confirm_message),
-                    style = MaterialTheme.typography.bodyMedium, color = ImaxColors.TextSecondary
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showExitDialog = false
-                        viewModel.exitPlaylist()
-                        onBackToOnboarding()
-                    },
-                    colors = ButtonDefaults.textButtonColors(contentColor = ImaxColors.Error)
-                ) { Text(stringResource(R.string.confirm)) }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showExitDialog = false },
-                    modifier = if (isTv) Modifier.focusRequester(exitDialogCancelFocusRequester) else Modifier
-                ) { Text(stringResource(R.string.cancel)) }
-            },
-            containerColor = ImaxColors.Surface,
-            titleContentColor = ImaxColors.TextPrimary,
-            textContentColor = ImaxColors.TextSecondary
-        )
-    }
+    SettingsConfirmationDialog(
+        visible = showExitDialog,
+        title = stringResource(R.string.nav_exit_playlist),
+        message = stringResource(R.string.settings_exit_playlist_confirm_message),
+        confirmLabel = stringResource(R.string.confirm),
+        dismissLabel = stringResource(R.string.cancel),
+        dismissFocusRequester = exitDialogCancelFocusRequester,
+        onDismiss = { showExitDialog = false },
+        onConfirm = {
+            showExitDialog = false
+            viewModel.exitPlaylist()
+            onBackToOnboarding()
+        }
+    )
 
-    if (showClearHistoryDialog) {
-        AlertDialog(
-            onDismissRequest = { showClearHistoryDialog = false },
-            title = { Text(stringResource(R.string.action_clear_watch_history)) },
-            text = {
-                Text(
-                    stringResource(R.string.clear_watch_history_confirm_message),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = ImaxColors.TextSecondary
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showClearHistoryDialog = false
-                        viewModel.clearWatchHistory()
-                    },
-                    colors = ButtonDefaults.textButtonColors(contentColor = ImaxColors.Error)
-                ) { Text(stringResource(R.string.confirm)) }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showClearHistoryDialog = false },
-                    modifier = if (isTv) Modifier.focusRequester(clearDialogCancelFocusRequester) else Modifier
-                ) { Text(stringResource(R.string.cancel)) }
-            },
-            containerColor = ImaxColors.Surface,
-            titleContentColor = ImaxColors.TextPrimary,
-            textContentColor = ImaxColors.TextSecondary
-        )
-    }
+    SettingsConfirmationDialog(
+        visible = showClearHistoryDialog,
+        title = stringResource(R.string.action_clear_watch_history),
+        message = stringResource(R.string.clear_watch_history_confirm_message),
+        confirmLabel = stringResource(R.string.confirm),
+        dismissLabel = stringResource(R.string.cancel),
+        dismissFocusRequester = clearDialogCancelFocusRequester,
+        onDismiss = { showClearHistoryDialog = false },
+        onConfirm = {
+            showClearHistoryDialog = false
+            viewModel.clearWatchHistory()
+        }
+    )
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -677,20 +650,19 @@ private fun SettingsSection(
     isTv: Boolean,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val borderColor = if (isTv) ImaxColors.GlassBorder else ImaxColors.CardBorder
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(ImaxColors.CardBackground, RoundedCornerShape(16.dp))
-            .border(if (isTv) 1.5.dp else 1.dp, borderColor, RoundedCornerShape(16.dp))
-            .padding(if (isTv) 18.dp else 16.dp)
+            .background(ImaxColors.Surface, A2Shape.large)
+            .border(1.dp, ImaxColors.CardBorder, A2Shape.large)
+            .padding(if (isTv) A2Spacing.xl else A2Spacing.lg)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, contentDescription = null, tint = ImaxColors.Primary, modifier = Modifier.size(20.dp))
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(title, style = MaterialTheme.typography.titleMedium, color = ImaxColors.Primary)
+            Icon(icon, contentDescription = null, tint = ImaxColors.Secondary, modifier = Modifier.size(24.dp))
+            Spacer(modifier = Modifier.width(A2Spacing.sm))
+            Text(title, style = MaterialTheme.typography.titleLarge, color = ImaxColors.TextPrimary)
         }
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(A2Spacing.md))
         content()
     }
 }
@@ -712,7 +684,8 @@ private fun SettingsDropdown(
         options.associateWith { FocusRequester() }
     }
     var wasExpanded by remember { mutableStateOf(false) }
-    val scale = if (isTv && isFocused) 1.02f else 1f
+    val dimens = LocalImaxDimens.current
+    val scale = if (isTv && isFocused) 1.035f else 1f
 
     LaunchedEffect(isTv, expanded) {
         if (!isTv) return@LaunchedEffect
@@ -733,18 +706,16 @@ private fun SettingsDropdown(
         }
     }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp)
     ) {
-        Text(label, style = MaterialTheme.typography.bodySmall, color = ImaxColors.TextSecondary)
-        Spacer(modifier = Modifier.height(4.dp))
-        Box {
-            OutlinedButton(
+        OutlinedButton(
                 onClick = { expanded = true },
                 modifier = Modifier
                     .fillMaxWidth()
+                    .defaultMinSize(minHeight = dimens.touchTargetMin)
                     .graphicsLayer {
                         scaleX = scale
                         scaleY = scale
@@ -753,51 +724,56 @@ private fun SettingsDropdown(
                     .onFocusChanged { isFocused = it.isFocused }
                     .then(
                         if (isTv && isFocused) {
-                            Modifier.shadow(14.dp, RoundedCornerShape(10.dp), spotColor = ImaxColors.FocusGlow)
+                            Modifier.shadow(14.dp, A2Shape.medium, spotColor = ImaxColors.FocusGlow)
                         } else {
                             Modifier
                         }
                     ),
                 border = BorderStroke(
-                    width = if (isTv && isFocused) 3.dp else if (isFocused) 2.dp else 1.dp,
+                    width = if (isFocused) dimens.focusBorderWidth else if (expanded) 2.dp else 1.dp,
                     color = when {
                         isFocused -> ImaxColors.FocusBorder
+                        expanded -> ImaxColors.SelectedBorder
                         else -> ImaxColors.CardBorder
                     }
                 ),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = ImaxColors.TextPrimary),
-                shape = RoundedCornerShape(10.dp)
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = ImaxColors.TextPrimary,
+                    containerColor = if (expanded) ImaxColors.SurfaceSelected else ImaxColors.SurfaceVariant
+                ),
+                shape = A2Shape.medium
             ) {
-                Text(value, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                Icon(Icons.Filled.ArrowDropDown, contentDescription = null, modifier = Modifier.size(20.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(label, style = MaterialTheme.typography.labelMedium, color = ImaxColors.TextSecondary)
+                    Text(value, style = MaterialTheme.typography.bodyLarge, color = ImaxColors.TextPrimary)
+                }
+                Icon(Icons.Filled.ArrowDropDown, contentDescription = null, modifier = Modifier.size(dimens.iconSize))
             }
             DropdownMenu(
                 expanded = expanded,
-                onDismissRequest = { expanded = false }
+                onDismissRequest = { expanded = false },
+                modifier = Modifier.background(ImaxColors.SurfaceElevated)
             ) {
                 options.forEach { option ->
-                    DropdownMenuItem(
-                        text = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(option, modifier = Modifier.weight(1f))
-                                if (option == value) {
-                                    Icon(Icons.Filled.Check, contentDescription = null,
-                                        tint = ImaxColors.Primary, modifier = Modifier.size(18.dp))
-                                }
-                            }
-                        },
+                    A2ActionButton(
+                        text = option,
                         onClick = { onSelect(option); expanded = false },
-                        modifier = if (isTv) {
-                            optionFocusRequesters[option]
-                                ?.let { Modifier.focusRequester(it) }
-                                ?: Modifier
-                        } else {
-                            Modifier
-                        }
+                        selected = option == value,
+                        variant = A2ActionVariant.Ghost,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (isTv) {
+                                    optionFocusRequesters[option]
+                                        ?.let { Modifier.focusRequester(it) }
+                                        ?: Modifier
+                                } else {
+                                    Modifier
+                                }
+                            )
                     )
                 }
             }
-        }
     }
 }
 
@@ -808,45 +784,13 @@ private fun SettingsSwitch(
     isTv: Boolean = false,
     onCheckedChange: (Boolean) -> Unit
 ) {
-    var isFocused by remember { mutableStateOf(false) }
-    val backgroundColor = when {
-        isTv && isFocused -> ImaxColors.SurfaceElevated
-        isFocused -> ImaxColors.SurfaceVariant
-        else -> Color.Transparent
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(backgroundColor)
-            .onFocusChanged { isFocused = it.isFocused }
-            .clickable(onClick = { onCheckedChange(!checked) })
-            .then(
-                when {
-                    isTv && isFocused -> Modifier
-                        .shadow(12.dp, RoundedCornerShape(10.dp), spotColor = ImaxColors.FocusGlow)
-                        .border(3.dp, ImaxColors.FocusBorder, RoundedCornerShape(10.dp))
-
-                    isFocused -> Modifier.border(2.dp, ImaxColors.FocusBorder, RoundedCornerShape(10.dp))
-                    else -> Modifier
-                }
-            )
-            .padding(horizontal = 4.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = ImaxColors.TextPrimary, modifier = Modifier.weight(1f))
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            modifier = if (isTv) Modifier.focusProperties { canFocus = false } else Modifier,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = ImaxColors.Primary,
-                checkedTrackColor = ImaxColors.Primary.copy(alpha = 0.3f)
-            )
-        )
-    }
+    A2BooleanSettingRow(
+        title = label,
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        stateDescription = if (checked) "Açık" else "Kapalı",
+        modifier = Modifier.padding(vertical = A2Spacing.xs)
+    )
 }
 
 @Composable
@@ -858,50 +802,76 @@ private fun SettingsActionButton(
     focusRequester: FocusRequester? = null,
     onClick: () -> Unit
 ) {
-    val contentColor = if (isDanger) ImaxColors.Error else ImaxColors.TextPrimary
-    var isFocused by remember { mutableStateOf(false) }
-    Row(
+    A2ActionButton(
+        text = label,
+        onClick = onClick,
+        icon = icon,
+        variant = if (isDanger) A2ActionVariant.Destructive else A2ActionVariant.Ghost,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(
-                when {
-                    isTv && isFocused -> ImaxColors.SurfaceElevated
-                    isFocused -> ImaxColors.SurfaceVariant
-                    else -> Color.Transparent
-                }
-            )
-            .then(
-                if (isTv && focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier
-            )
-            .onFocusChanged { isFocused = it.isFocused }
-            .clickable(onClick = onClick)
-            .then(
-                when {
-                    isTv && isFocused -> Modifier
-                        .shadow(12.dp, RoundedCornerShape(10.dp), spotColor = ImaxColors.FocusGlow)
-                        .border(3.dp, ImaxColors.FocusBorder, RoundedCornerShape(10.dp))
-
-                    isFocused -> Modifier.border(2.dp, ImaxColors.FocusBorder, RoundedCornerShape(10.dp))
-                    else -> Modifier
-                }
-            )
-            .padding(vertical = 12.dp, horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(icon, contentDescription = null, tint = contentColor, modifier = Modifier.size(20.dp))
-        Spacer(modifier = Modifier.width(12.dp))
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = contentColor)
-    }
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .padding(vertical = A2Spacing.xs)
+    )
 }
 
 @Composable
 private fun SettingsInfoRow(label: String, value: String) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(ImaxColors.CardBackground, A2Shape.medium)
+            .border(1.dp, ImaxColors.CardBorder, A2Shape.medium)
+            .padding(horizontal = A2Spacing.md, vertical = A2Spacing.sm),
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = ImaxColors.TextTertiary)
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = ImaxColors.TextSecondary)
         Text(value, style = MaterialTheme.typography.bodyMedium, color = ImaxColors.TextPrimary)
+    }
+}
+
+@Composable
+private fun SettingsConfirmationDialog(
+    visible: Boolean,
+    title: String,
+    message: String,
+    confirmLabel: String,
+    dismissLabel: String,
+    dismissFocusRequester: FocusRequester,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    if (!visible) return
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        A2DialogShell(
+            title = title,
+            message = message,
+            stateDescription = title,
+            modifier = Modifier.padding(A2Spacing.md),
+            actions = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(A2Spacing.sm)
+                ) {
+                    A2ActionButton(
+                        text = dismissLabel,
+                        onClick = onDismiss,
+                        variant = A2ActionVariant.Ghost,
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(dismissFocusRequester)
+                    )
+                    A2ActionButton(
+                        text = confirmLabel,
+                        onClick = onConfirm,
+                        variant = A2ActionVariant.Destructive,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        )
     }
 }

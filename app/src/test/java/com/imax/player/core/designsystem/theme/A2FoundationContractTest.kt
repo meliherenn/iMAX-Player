@@ -175,6 +175,16 @@ class A2FoundationContractTest {
         assertThat(TvDimens.metadataTextSize).isEqualTo(16.sp)
     }
 
+    @Test
+    fun `TV design density keeps the approved canvas proportional across resolutions`() {
+        assertThat(a2TvDesignDensity(systemScreenWidthDp = 960, systemDensity = 2f))
+            .isEqualTo(1f)
+        assertThat(a2TvDesignDensity(systemScreenWidthDp = 960, systemDensity = 4f))
+            .isEqualTo(2f)
+        assertThat(a2TvDesignDensity(systemScreenWidthDp = 960, systemDensity = 1.5f))
+            .isEqualTo(0.75f)
+    }
+
     private fun Color.argbHex(): String =
         toArgb().toUInt().toString(radix = 16).uppercase().padStart(8, '0')
 }

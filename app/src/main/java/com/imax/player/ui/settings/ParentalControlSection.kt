@@ -5,7 +5,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -19,14 +18,25 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.imax.player.R
+import com.imax.player.core.designsystem.theme.A2Shape
+import com.imax.player.core.designsystem.theme.A2Spacing
 import com.imax.player.core.designsystem.theme.ImaxColors
+import com.imax.player.core.designsystem.theme.LocalImaxDimens
 import com.imax.player.core.security.ParentalControlManager
 import com.imax.player.ui.components.rememberTvFocusVisualState
+import com.imax.player.ui.components.a2.A2ActionButton
+import com.imax.player.ui.components.a2.A2ActionVariant
+import com.imax.player.ui.components.a2.A2BooleanSettingRow
+import com.imax.player.ui.components.a2.A2DialogShell
+import com.imax.player.ui.components.a2.A2PinDialog
+import com.imax.player.ui.components.a2.A2PinInput
+import com.imax.player.ui.components.a2.A2SelectorSettingRow
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Parental Control Settings Section
@@ -55,6 +65,7 @@ fun ParentalControlSection(
     val deletePinFocusRequester = remember { FocusRequester() }
     val categoryFocusRequester = remember { FocusRequester() }
     var restoreFocusTarget by remember { mutableStateOf<ParentalFocusTarget?>(null) }
+    val categoryLabels = localizedCategoryLabels()
 
     LaunchedEffect(
         isTv,
@@ -87,91 +98,40 @@ fun ParentalControlSection(
         }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(A2Spacing.xs)) {
 
-        // ── Child lock toggle ────────────────────────────────────────────────
-        val childLockInteractionSource = remember { MutableInteractionSource() }
-        val isChildLockFocused by childLockInteractionSource.collectIsFocusedAsState()
-        val childLockFocus = rememberTvFocusVisualState(
-            isFocused = isTv && isChildLockFocused,
-            defaultSurface = Color.Transparent,
-            focusedSurface = ImaxColors.SurfaceElevated
+        // The whole row owns focus and toggling; the nested switch remains a passive visual.
+        A2BooleanSettingRow(
+            title = stringResource(R.string.a2_child_lock),
+            checked = isChildLock,
+            onCheckedChange = {
+                restoreFocusTarget = ParentalFocusTarget.CHILD_LOCK
+                if (!isPinSet) {
+                    showSetPinDialog = true
+                } else {
+                    verifyPinPurpose = VerifyPurpose.TOGGLE_LOCK
+                    showVerifyPinDialog = true
+                }
+            },
+            stateDescription = stringResource(
+                if (isChildLock) R.string.a2_state_on else R.string.a2_state_off
+            ),
+            description = when {
+                !isPinSet -> stringResource(R.string.a2_parental_pin_not_set)
+                isChildLock -> stringResource(R.string.a2_parental_lock_active)
+                else -> stringResource(R.string.a2_state_inactive)
+            },
+            icon = if (isChildLock) Icons.Filled.Lock else Icons.Filled.LockOpen,
+            modifier = Modifier.then(
+                if (isTv) Modifier.focusRequester(childLockFocusRequester) else Modifier
+            )
         )
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .graphicsLayer {
-                    scaleX = childLockFocus.scale
-                    scaleY = childLockFocus.scale
-                    shadowElevation = childLockFocus.shadowElevation.toPx()
-                    spotShadowColor = childLockFocus.glowColor
-                    ambientShadowColor = childLockFocus.glowColor
-                }
-                .clip(RoundedCornerShape(10.dp))
-                .background(if (isTv) childLockFocus.backgroundColor else Color.Transparent)
-                .border(
-                    width = childLockFocus.borderWidth,
-                    color = childLockFocus.borderColor,
-                    shape = RoundedCornerShape(10.dp)
-                )
-                .then(
-                    if (isTv) Modifier.focusRequester(childLockFocusRequester) else Modifier
-                )
-                .clickable(
-                    interactionSource = childLockInteractionSource,
-                    indication = null
-                ) {
-                    restoreFocusTarget = ParentalFocusTarget.CHILD_LOCK
-                    if (!isPinSet) {
-                        // Must set PIN first
-                        showSetPinDialog = true
-                    } else {
-                        verifyPinPurpose = VerifyPurpose.TOGGLE_LOCK
-                        showVerifyPinDialog = true
-                    }
-                }
-                .padding(horizontal = 4.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = if (isChildLock) Icons.Filled.Lock else Icons.Filled.LockOpen,
-                contentDescription = null,
-                tint = if (isChildLock) ImaxColors.Primary else ImaxColors.TextSecondary,
-                modifier = Modifier.size(20.dp)
-            )
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    "Çocuk Kilidi",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = ImaxColors.TextPrimary
-                )
-                Text(
-                    if (!isPinSet) "PIN ayarlanmamış — önce PIN belirleyin"
-                    else if (isChildLock) "Aktif — sadece izin verilen kategoriler görünür"
-                    else "Pasif",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = ImaxColors.TextTertiary
-                )
-            }
-            Switch(
-                checked = isChildLock,
-                onCheckedChange = null, // handled via click
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = ImaxColors.Primary,
-                    checkedTrackColor = ImaxColors.Primary.copy(alpha = 0.3f)
-                )
-            )
-        }
-
-        HorizontalDivider(color = ImaxColors.DividerColor, modifier = Modifier.padding(vertical = 2.dp))
 
         // ── PIN controls ─────────────────────────────────────────────────────
         if (isPinSet) {
             ParentalActionRow(
                 icon = Icons.Filled.Pin,
-                label = "PIN Değiştir",
+                label = stringResource(R.string.a2_change_pin),
                 isTv = isTv,
                 focusRequester = pinActionFocusRequester,
                 onClick = {
@@ -181,7 +141,7 @@ fun ParentalControlSection(
             )
             ParentalActionRow(
                 icon = Icons.Filled.DeleteForever,
-                label = "PIN'i Sil",
+                label = stringResource(R.string.a2_delete_pin),
                 isDanger = true,
                 isTv = isTv,
                 focusRequester = deletePinFocusRequester,
@@ -193,7 +153,7 @@ fun ParentalControlSection(
         } else {
             ParentalActionRow(
                 icon = Icons.Filled.Pin,
-                label = "PIN Belirle",
+                label = stringResource(R.string.a2_set_pin),
                 isTv = isTv,
                 focusRequester = pinActionFocusRequester,
                 onClick = {
@@ -206,9 +166,14 @@ fun ParentalControlSection(
         // ── Whitelist categories ──────────────────────────────────────────────
         ParentalActionRow(
             icon = Icons.Filled.Category,
-            label = "İzin Verilen Kategoriler",
-            subtitle = if (whitelistCategories.isEmpty()) "Hiçbiri seçilmedi"
-            else whitelistCategories.joinToString(", "),
+            label = stringResource(R.string.a2_allowed_categories),
+            subtitle = if (whitelistCategories.isEmpty()) {
+                stringResource(R.string.a2_no_categories_selected)
+            } else {
+                whitelistCategories.joinToString(", ") { category ->
+                    categoryLabels[category.lowercase()] ?: category
+                }
+            },
             isTv = isTv,
             focusRequester = categoryFocusRequester,
             onClick = {
@@ -236,8 +201,14 @@ fun ParentalControlSection(
         VerifyPinDialog(
             isTv = isTv,
             title = when (verifyPinPurpose) {
-                VerifyPurpose.TOGGLE_LOCK -> if (isChildLock) "Kilidi Kapatmak İçin PIN" else "Kilidi Açmak İçin PIN"
-                VerifyPurpose.CLEAR_PIN -> "PIN'i Silmek İçin Mevcut PIN"
+                VerifyPurpose.TOGGLE_LOCK -> stringResource(
+                    if (isChildLock) {
+                        R.string.a2_verify_pin_disable_lock
+                    } else {
+                        R.string.a2_verify_pin_enable_lock
+                    }
+                )
+                VerifyPurpose.CLEAR_PIN -> stringResource(R.string.a2_verify_pin_delete)
             },
             onVerify = { pin ->
                 val ok = parentalControlManager.verifyPin(pin)
@@ -271,31 +242,43 @@ fun ParentalControlSection(
                 runCatching { cancelFocusRequester.requestFocus() }
             }
         }
-        AlertDialog(
+        Dialog(
             onDismissRequest = { showClearPinDialog = false },
-            icon = { Icon(Icons.Filled.Warning, contentDescription = null, tint = ImaxColors.Error) },
-            title = { Text("PIN'i Sil") },
-            text = { Text("PIN silinince çocuk kilidi de devre dışı kalacak. Emin misiniz?") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showClearPinDialog = false
-                        verifyPinPurpose = VerifyPurpose.CLEAR_PIN
-                        showVerifyPinDialog = true
-                    },
-                    colors = ButtonDefaults.textButtonColors(contentColor = ImaxColors.Error)
-                ) { Text("Evet, Sil") }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showClearPinDialog = false },
-                    modifier = Modifier.focusRequester(cancelFocusRequester)
-                ) { Text("İptal") }
-            },
-            containerColor = ImaxColors.Surface,
-            titleContentColor = ImaxColors.TextPrimary,
-            textContentColor = ImaxColors.TextSecondary
-        )
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            A2DialogShell(
+                title = stringResource(R.string.a2_delete_pin),
+                message = stringResource(R.string.a2_delete_pin_message),
+                icon = Icons.Filled.Warning,
+                stateDescription = stringResource(R.string.a2_delete_pin_state),
+                modifier = Modifier.padding(A2Spacing.md),
+                actions = {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(A2Spacing.sm)
+                    ) {
+                        A2ActionButton(
+                            text = stringResource(R.string.cancel),
+                            onClick = { showClearPinDialog = false },
+                            variant = A2ActionVariant.Ghost,
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(cancelFocusRequester)
+                        )
+                        A2ActionButton(
+                            text = stringResource(R.string.a2_action_yes_delete),
+                            onClick = {
+                                showClearPinDialog = false
+                                verifyPinPurpose = VerifyPurpose.CLEAR_PIN
+                                showVerifyPinDialog = true
+                            },
+                            variant = A2ActionVariant.Destructive,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            )
+        }
     }
 
     if (showCategorySheet) {
@@ -328,73 +311,83 @@ private fun SetPinDialog(
     var confirmPin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     val focusRequester = remember { FocusRequester() }
+    val pinLengthError = stringResource(R.string.a2_pin_four_digits_error)
+    val pinMismatchError = stringResource(R.string.a2_pin_mismatch_error)
 
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = ImaxColors.Surface,
-            tonalElevation = 8.dp
-        ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Icon(Icons.Filled.Lock, contentDescription = null, tint = ImaxColors.Primary, modifier = Modifier.size(36.dp))
-                Text("PIN Belirle", style = MaterialTheme.typography.titleMedium, color = ImaxColors.TextPrimary)
-                OutlinedTextField(
-                    value = pin,
-                    onValueChange = { if (it.length <= 4 && it.all { c -> c.isDigit() }) pin = it },
-                    label = { Text("4 haneli PIN") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRequester(focusRequester),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = ImaxColors.Primary,
-                        focusedLabelColor = ImaxColors.Primary
-                    )
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        A2DialogShell(
+            title = stringResource(R.string.a2_set_pin),
+            message = stringResource(R.string.a2_set_pin_message),
+            icon = Icons.Filled.Lock,
+            stateDescription = stringResource(R.string.a2_set_pin_state),
+            modifier = Modifier.padding(A2Spacing.md),
+            content = {
+                Spacer(Modifier.height(A2Spacing.lg))
+                A2PinInput(
+                    pin = pin,
+                    onPinChange = {
+                        pin = it
+                        error = null
+                    },
+                    contentDescription = stringResource(R.string.a2_new_parental_pin_description),
+                    stateDescription = pluralStringResource(
+                        R.plurals.a2_pin_progress,
+                        pin.length,
+                        pin.length
+                    ),
+                    errorMessage = error?.takeIf { pin.length != 4 },
+                    focusRequester = focusRequester,
+                    modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
-                    value = confirmPin,
-                    onValueChange = { if (it.length <= 4 && it.all { c -> c.isDigit() }) confirmPin = it },
-                    label = { Text("PIN Tekrar") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = ImaxColors.Primary,
-                        focusedLabelColor = ImaxColors.Primary
-                    )
+                Spacer(Modifier.height(A2Spacing.md))
+                A2PinInput(
+                    pin = confirmPin,
+                    onPinChange = {
+                        confirmPin = it
+                        error = null
+                    },
+                    contentDescription = stringResource(R.string.a2_confirm_parental_pin_description),
+                    stateDescription = pluralStringResource(
+                        R.plurals.a2_pin_confirm_progress,
+                        confirmPin.length,
+                        confirmPin.length
+                    ),
+                    errorMessage = error?.takeIf { pin.length == 4 },
+                    modifier = Modifier.fillMaxWidth()
                 )
-                error?.let {
-                    Text(it, style = MaterialTheme.typography.labelSmall, color = ImaxColors.Error)
-                }
+            },
+            actions = {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(A2Spacing.sm)
                 ) {
-                    OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text("İptal") }
-                    Button(
+                    A2ActionButton(
+                        text = stringResource(R.string.cancel),
+                        onClick = onDismiss,
+                        variant = A2ActionVariant.Ghost,
+                        modifier = Modifier.weight(1f)
+                    )
+                    A2ActionButton(
+                        text = stringResource(R.string.save),
                         onClick = {
                             when {
-                                pin.length != 4 -> error = "PIN 4 haneli olmalı"
-                                pin != confirmPin -> error = "PIN'ler eşleşmiyor"
+                                pin.length != 4 -> error = pinLengthError
+                                pin != confirmPin -> error = pinMismatchError
                                 else -> onConfirm(pin)
                             }
                         },
-                        modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.buttonColors(containerColor = ImaxColors.Primary)
-                    ) { Text("Kaydet") }
+                        enabled = pin.length == 4 && confirmPin.length == 4,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
-        }
+        )
     }
     LaunchedEffect(isTv) {
-        androidx.compose.runtime.withFrameNanos { }
+        withFrameNanos { }
         runCatching { focusRequester.requestFocus() }
     }
 }
@@ -409,68 +402,33 @@ private fun VerifyPinDialog(
 ) {
     var pin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf(false) }
-    val pinFocusRequester = remember { FocusRequester() }
 
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = ImaxColors.Surface,
-            tonalElevation = 8.dp
-        ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Icon(Icons.Filled.Lock, contentDescription = null, tint = ImaxColors.Primary, modifier = Modifier.size(36.dp))
-                Text(title, style = MaterialTheme.typography.titleMedium, color = ImaxColors.TextPrimary, textAlign = TextAlign.Center)
-                OutlinedTextField(
-                    value = pin,
-                    onValueChange = {
-                        if (it.length <= 4 && it.all { c -> c.isDigit() }) {
-                            pin = it
-                            error = false
-                        }
-                    },
-                    label = { Text("PIN") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    singleLine = true,
-                    isError = error,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRequester(pinFocusRequester),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = ImaxColors.Primary,
-                        errorBorderColor = ImaxColors.Error
-                    )
-                )
-                if (error) {
-                    Text("Hatalı PIN", style = MaterialTheme.typography.labelSmall, color = ImaxColors.Error)
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text("İptal") }
-                    Button(
-                        onClick = {
-                            val ok = onVerify(pin)
-                            if (ok) onDismiss() else error = true
-                        },
-                        modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.buttonColors(containerColor = ImaxColors.Primary)
-                    ) { Text("Doğrula") }
-                }
-            }
-        }
-    }
-    LaunchedEffect(isTv) {
-        if (isTv) {
-            withFrameNanos { }
-            runCatching { pinFocusRequester.requestFocus() }
-        }
-    }
+    A2PinDialog(
+        visible = true,
+        title = title,
+        message = stringResource(R.string.a2_verify_pin_message),
+        pin = pin,
+        onPinChange = {
+            pin = it
+            error = false
+        },
+        pinContentDescription = stringResource(R.string.a2_parental_pin_description),
+        pinStateDescription = if (error) {
+            stringResource(R.string.a2_incorrect_pin_state)
+        } else {
+            pluralStringResource(R.plurals.a2_pin_progress, pin.length, pin.length)
+        },
+        errorMessage = if (error) stringResource(R.string.a2_incorrect_pin) else null,
+        confirmLabel = stringResource(R.string.a2_action_verify),
+        dismissLabel = stringResource(R.string.cancel),
+        confirmEnabled = pin.length == 4,
+        stateDescription = title,
+        onConfirm = {
+            val ok = onVerify(pin)
+            if (ok) onDismiss() else error = true
+        },
+        onDismiss = onDismiss
+    )
 }
 
 // ─── Category Whitelist Bottom Sheet ─────────────────────────────────────────
@@ -486,6 +444,8 @@ private fun CategoryWhitelistSheet(
     onToggle: (String, Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val dimens = LocalImaxDimens.current
+    val categoryLabels = localizedCategoryLabels()
     val categoryRequesters = remember {
         DEFAULT_CATEGORIES.associateWith { FocusRequester() }
     }
@@ -508,10 +468,14 @@ private fun CategoryWhitelistSheet(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Filled.Category, contentDescription = null, tint = ImaxColors.Primary)
-                Text("İzin Verilen Kategoriler", style = MaterialTheme.typography.titleMedium, color = ImaxColors.TextPrimary)
+                Text(
+                    stringResource(R.string.a2_allowed_categories),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = ImaxColors.TextPrimary
+                )
             }
             Text(
-                "Çocuk kilidi aktifken bu kategoriler görüntülenebilir.",
+                stringResource(R.string.a2_allowed_categories_description),
                 style = MaterialTheme.typography.bodySmall,
                 color = ImaxColors.TextTertiary,
                 modifier = Modifier.padding(top = 4.dp, bottom = 12.dp)
@@ -522,22 +486,28 @@ private fun CategoryWhitelistSheet(
                 val isFocused by interactionSource.collectIsFocusedAsState()
                 val focusState = rememberTvFocusVisualState(
                     isFocused = isTv && isFocused,
-                    selectedSurface = ImaxColors.Primary.copy(alpha = 0.12f),
-                    focusedSurface = ImaxColors.SurfaceElevated
+                    isSelected = isAllowed,
+                    defaultSurface = ImaxColors.CardBackground,
+                    selectedSurface = ImaxColors.SurfaceSelected,
+                    focusedSurface = ImaxColors.SurfaceFocus
                 )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = dimens.touchTargetMin)
                         .graphicsLayer {
                             scaleX = focusState.scale
                             scaleY = focusState.scale
+                            shadowElevation = focusState.shadowElevation.toPx()
+                            spotShadowColor = focusState.glowColor
+                            ambientShadowColor = focusState.glowColor
                         }
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (isTv) focusState.backgroundColor else Color.Transparent)
+                        .clip(A2Shape.medium)
+                        .background(focusState.backgroundColor)
                         .border(
                             width = focusState.borderWidth,
                             color = focusState.borderColor,
-                            shape = RoundedCornerShape(8.dp)
+                            shape = A2Shape.medium
                         )
                         .then(
                             if (isTv) {
@@ -557,19 +527,27 @@ private fun CategoryWhitelistSheet(
                         )
                         .clickable(
                             interactionSource = interactionSource,
-                            indication = null
+                            indication = LocalIndication.current
                         ) { onToggle(cat, !isAllowed) }
-                        .padding(horizontal = 8.dp, vertical = 12.dp),
+                        .padding(horizontal = A2Spacing.md, vertical = A2Spacing.sm),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(cat, style = MaterialTheme.typography.bodyMedium, color = ImaxColors.TextPrimary)
+                    Text(
+                        categoryLabels[cat.lowercase()] ?: cat,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ImaxColors.TextPrimary
+                    )
                     Checkbox(
                         checked = isAllowed,
                         // The row is the one focusable D-pad target. Keeping the checkbox
                         // passive prevents a duplicate, visually ambiguous focus stop.
                         onCheckedChange = null,
-                        colors = CheckboxDefaults.colors(checkedColor = ImaxColors.Primary)
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = ImaxColors.Secondary,
+                            checkmarkColor = ImaxColors.TextOnPrimary,
+                            uncheckedColor = ImaxColors.TextSecondary
+                        )
                     )
                 }
             }
@@ -584,9 +562,10 @@ private fun CategoryWhitelistSheet(
                 modifier = Modifier
                     .fillMaxWidth(0.82f)
                     .widthIn(max = 760.dp),
-                shape = RoundedCornerShape(24.dp),
+                shape = A2Shape.extraLarge,
                 color = ImaxColors.Surface,
-                tonalElevation = 8.dp
+                tonalElevation = 0.dp,
+                shadowElevation = 24.dp
             ) {
                 categoryContent()
             }
@@ -595,12 +574,25 @@ private fun CategoryWhitelistSheet(
         ModalBottomSheet(
             onDismissRequest = onDismiss,
             containerColor = ImaxColors.Surface,
-            tonalElevation = 8.dp
+            tonalElevation = 0.dp
         ) {
             categoryContent()
         }
     }
 }
+
+@Composable
+private fun localizedCategoryLabels(): Map<String, String> = mapOf(
+    "haber" to stringResource(R.string.a2_category_news),
+    "spor" to stringResource(R.string.a2_category_sports),
+    "belgesel" to stringResource(R.string.a2_category_documentary),
+    "çocuk" to stringResource(R.string.a2_category_children),
+    "eğitim" to stringResource(R.string.a2_category_education),
+    "müzik" to stringResource(R.string.a2_category_music),
+    "film" to stringResource(R.string.a2_category_movie),
+    "dizi" to stringResource(R.string.a2_category_series),
+    "genel" to stringResource(R.string.a2_category_general)
+)
 
 // ─── Small action row helper ──────────────────────────────────────────────────
 @Composable
@@ -613,50 +605,29 @@ private fun ParentalActionRow(
     focusRequester: FocusRequester? = null,
     onClick: () -> Unit
 ) {
-    val tint = if (isDanger) ImaxColors.Error else ImaxColors.TextPrimary
-    val interactionSource = remember(label) { MutableInteractionSource() }
-    val isFocused by interactionSource.collectIsFocusedAsState()
-    val focusState = rememberTvFocusVisualState(
-        isFocused = isTv && isFocused,
-        defaultSurface = Color.Transparent,
-        focusedSurface = ImaxColors.SurfaceElevated
-    )
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .graphicsLayer {
-                scaleX = focusState.scale
-                scaleY = focusState.scale
-                shadowElevation = focusState.shadowElevation.toPx()
-                spotShadowColor = focusState.glowColor
-                ambientShadowColor = focusState.glowColor
-            }
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (isTv) focusState.backgroundColor else Color.Transparent)
-            .border(
-                width = focusState.borderWidth,
-                color = focusState.borderColor,
-                shape = RoundedCornerShape(10.dp)
-            )
-            .then(
-                if (isTv && focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier
-            )
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick
-            )
-            .padding(horizontal = 4.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.width(10.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(label, style = MaterialTheme.typography.bodyMedium, color = tint)
-            subtitle?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall, color = ImaxColors.TextTertiary, maxLines = 1)
-            }
-        }
-        Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = ImaxColors.TextTertiary, modifier = Modifier.size(18.dp))
+    val requesterModifier = if (focusRequester != null) {
+        Modifier.focusRequester(focusRequester)
+    } else {
+        Modifier
+    }
+    if (isDanger) {
+        A2ActionButton(
+            text = label,
+            onClick = onClick,
+            icon = icon,
+            variant = A2ActionVariant.Destructive,
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(requesterModifier)
+        )
+    } else {
+        A2SelectorSettingRow(
+            title = label,
+            selectedValue = subtitle.orEmpty(),
+            stateDescription = subtitle ?: label,
+            icon = icon,
+            onClick = onClick,
+            modifier = Modifier.then(requesterModifier)
+        )
     }
 }

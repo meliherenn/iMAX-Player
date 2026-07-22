@@ -14,6 +14,7 @@
     <string name="edit">Edit</string>
     <string name="home">Home</string>
     <string name="search">Search</string>
+    <string name="catalog_item_count">%1$d items</string>
     <string name="live_tv">Live TV</string>
     <string name="movies">Movies</string>
     <string name="series">Series</string>
@@ -65,6 +66,11 @@
     <string name="player_exit">Exit</string>
     <string name="player_close">Close</string>
     <string name="player_back">Back</string>
+    <string name="player_go_live">Go Live</string>
+    <string name="player_options">Options</string>
+    <string name="player_lock_screen">Lock Screen</string>
+    <string name="player_lock_screen_description">Locks touch controls</string>
+    <string name="player_unlock_screen">Unlock</string>
     <string name="player_content_live">LIVE</string>
     <string name="player_content_movie">MOVIE</string>
     <string name="player_content_series">SERIES</string>
@@ -75,6 +81,9 @@
     <string name="player_playing_feedback">Playing</string>
     <string name="player_paused_feedback">Paused</string>
     <string name="player_sleep_timer">Sleep Timer</string>
+    <string name="player_cancel_sleep_timer">Cancel Timer</string>
+    <string name="player_retry_now">Try Now</string>
+    <string name="player_switching_channel">Switching channel</string>
     <string name="player_sleep_timer_badge">Timer • %1$s</string>
     <string name="player_sleep_timer_remaining">Remaining: %1$s</string>
     <string name="player_minutes">%1$d minutes</string>
@@ -92,6 +101,9 @@
     <string name="player_quality_data_saver">Data Saver</string>
     <string name="player_quality_policy">Quality policy</string>
     <string name="player_not_available">Not available</string>
+    <string name="player_not_active">Not active</string>
+    <string name="player_default_track">Default</string>
+    <string name="player_subtitles_off">Off</string>
     <string name="player_retry_description">Restart playback from the current position</string>
     <string name="player_info_engine">Player</string>
     <string name="player_info_playback">Playback</string>
@@ -100,6 +112,9 @@
     <string name="player_info_bitrate">Bitrate</string>
     <string name="player_info_codec">Codec</string>
     <string name="player_info_fps">Frame rate</string>
+    <string name="player_info_video_size">Video size</string>
+    <string name="player_info_adaptive">Adaptive stream</string>
+    <string name="player_info_request_headers">Request headers</string>
     <string name="player_info_network_speed">Network throughput</string>
     <string name="player_network_speed_badge">NET %1$s</string>
     <string name="player_info_buffer">Buffer</string>
@@ -110,6 +125,8 @@
     <string name="player_recovery_in_progress">In progress</string>
     <string name="player_recovery_vlc_used">VLC fallback used</string>
     <string name="player_recovery_not_used">Not used</string>
+    <string name="player_available_resolutions">Available resolutions</string>
+    <string name="player_none">None</string>
     <string name="player_state_idle">Ready</string>
     <string name="player_state_buffering">Buffering</string>
     <string name="player_state_playing">Playing</string>

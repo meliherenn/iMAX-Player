@@ -3,17 +3,21 @@ package com.imax.player.data.repository
 import android.content.Context
 import androidx.room.withTransaction
 import com.imax.player.core.common.SensitiveLog
+import com.imax.player.core.common.isUsableArtworkUrl
 import com.imax.player.core.common.rethrowIfCancellation
+import com.imax.player.core.database.ChannelDao
 import com.imax.player.core.database.EpgDao
 import com.imax.player.core.database.EpgProgramEntity
 import com.imax.player.core.database.ImaxDatabase
 import com.imax.player.core.database.PlaylistDao
+import com.imax.player.core.database.toModel
 import com.imax.player.core.model.Channel
 import com.imax.player.core.worker.EpgSyncWorker
 import com.imax.player.data.parser.EpgProgram
 import com.imax.player.data.parser.XmltvParser
 import com.imax.player.data.parser.asXmltvInputStream
 import com.imax.player.data.parser.buildEpgChannelIdMap
+import com.imax.player.data.parser.epgLookupKeys
 import com.imax.player.data.parser.epgLookupKeysForChannel
 import com.imax.player.data.parser.toUiModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -30,6 +34,7 @@ import javax.inject.Singleton
 class EpgRepository @Inject constructor(
     private val database: ImaxDatabase,
     private val epgDao: EpgDao,
+    private val channelDao: ChannelDao,
     private val playlistDao: PlaylistDao,
     private val xmltvParser: XmltvParser,
     private val okHttpClient: OkHttpClient,
@@ -115,22 +120,30 @@ class EpgRepository @Inject constructor(
                     .url(url)
                     .header("User-Agent", "iMAX Player/Android")
                     .build()
-                val programs = okHttpClient.newCall(request).execute().use { response ->
+                val parsed = okHttpClient.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
                         return@withContext Result.failure(Exception("HTTP ${response.code}"))
                     }
                     val body = response.body
                         ?: return@withContext Result.failure(Exception("Empty body"))
-                    xmltvParser.parse(
+                    xmltvParser.parseDocument(
                         body.byteStream().asXmltvInputStream(url, body.contentType()?.toString()),
                         channelIdMap
                     )
                 }
-                val savedCount = persistPrograms(programs, expectedActivePlaylistId)
-                if (programs.isNotEmpty() && savedCount == 0 && expectedActivePlaylistId != null) {
+                val savedCount = persistPrograms(parsed.programs, expectedActivePlaylistId)
+                val repairedChannelLogos = persistChannelArtwork(
+                    channelIcons = parsed.channelIcons,
+                    expectedActivePlaylistId = expectedActivePlaylistId
+                )
+                if (parsed.programs.isNotEmpty() && savedCount == 0 && expectedActivePlaylistId != null) {
                     Timber.d("EpgRepository: active playlist changed before EPG persistence")
                 } else {
-                    Timber.d("EpgRepository: saved $savedCount programs")
+                    Timber.d(
+                        "EpgRepository: saved %d programs and repaired %d channel logos",
+                        savedCount,
+                        repairedChannelLogos
+                    )
                 }
                 Result.success(savedCount)
             } catch (e: Exception) {
@@ -170,6 +183,56 @@ class EpgRepository @Inject constructor(
             epgDao.deleteOld(System.currentTimeMillis() - EPG_HISTORY_RETENTION_MS)
             programs.chunked(500).forEach { epgDao.insertAll(it) }
             programs.size
+        }
+    }
+
+    /**
+     * Uses only artwork declared by the user's XMLTV source, then shares it with quality
+     * aliases of the same station. Existing usable provider logos are never overwritten.
+     */
+    private suspend fun persistChannelArtwork(
+        channelIcons: Map<String, String>,
+        expectedActivePlaylistId: Long?
+    ): Int {
+        if (channelIcons.isEmpty()) return 0
+        return database.withTransaction {
+            val activePlaylistId = playlistDao.getActive()?.id ?: return@withTransaction 0
+            if (
+                expectedActivePlaylistId != null &&
+                activePlaylistId != expectedActivePlaylistId
+            ) {
+                return@withTransaction 0
+            }
+
+            val iconByLookupKey = linkedMapOf<String, String>()
+            channelIcons.forEach { (channelId, iconUrl) ->
+                if (isUsableArtworkUrl(iconUrl)) {
+                    epgLookupKeys(channelId).forEach { key ->
+                        iconByLookupKey.putIfAbsent(key, iconUrl)
+                    }
+                }
+            }
+            if (iconByLookupKey.isEmpty()) return@withTransaction 0
+
+            val current = channelDao.getByPlaylistSnapshot(activePlaylistId)
+            val withDirectEpgArtwork = current.map { entity ->
+                if (isUsableArtworkUrl(entity.logoUrl)) {
+                    entity
+                } else {
+                    val inherited = epgLookupKeysForChannel(entity.toModel())
+                        .firstNotNullOfOrNull(iconByLookupKey::get)
+                    if (inherited == null) entity else entity.copy(logoUrl = inherited)
+                }
+            }
+            val resolved = withDirectEpgArtwork.withInheritedChannelArtwork()
+            val changed = resolved.zip(current)
+                .mapNotNull { (updated, previous) -> updated.takeIf { it.logoUrl != previous.logoUrl } }
+            if (changed.isNotEmpty()) {
+                for (chunk in changed.chunked(500)) {
+                    channelDao.insertAll(chunk)
+                }
+            }
+            changed.size
         }
     }
 

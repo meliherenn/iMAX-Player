@@ -25,9 +25,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LiveTv
-import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -49,9 +49,11 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.imax.player.core.designsystem.theme.A2Motion
 import com.imax.player.core.designsystem.theme.A2Shape
 import com.imax.player.core.designsystem.theme.A2Spacing
@@ -255,6 +257,45 @@ private fun A2ContentCardImpl(
                 modifier = Modifier.weight(1f)
             )
         }
+    } else if (kind == A2ContentCardKind.Movie || kind == A2ContentCardKind.Series) {
+        PosterCardLayout(
+            modifier = cardModifier,
+            title = title,
+            subtitle = subtitle,
+            metadata = metadata,
+            placeholderIcon = placeholderIcon,
+            artworkContentDescription = artworkContentDescription,
+            artwork = artwork,
+            progress = normalizedProgress,
+            badgeText = badgeText,
+            badgeTone = badgeTone
+        )
+    } else if (kind == A2ContentCardKind.ContinueWatching) {
+        ContinueWatchingCardLayout(
+            modifier = cardModifier,
+            title = title,
+            subtitle = subtitle,
+            metadata = metadata,
+            placeholderIcon = placeholderIcon,
+            artworkContentDescription = artworkContentDescription,
+            artwork = artwork,
+            progress = normalizedProgress,
+            badgeText = badgeText,
+            badgeTone = badgeTone
+        )
+    } else if (kind == A2ContentCardKind.Landscape) {
+        LandscapeCardLayout(
+            modifier = cardModifier,
+            title = title,
+            subtitle = subtitle,
+            metadata = metadata,
+            placeholderIcon = placeholderIcon,
+            artworkContentDescription = artworkContentDescription,
+            artwork = artwork,
+            progress = normalizedProgress,
+            badgeText = badgeText,
+            badgeTone = badgeTone
+        )
     } else {
         Column(modifier = cardModifier) {
             CardArtwork(
@@ -270,13 +311,15 @@ private fun A2ContentCardImpl(
                 placeholderIcon = placeholderIcon,
                 artworkContentDescription = artworkContentDescription,
                 artwork = artwork,
-                progress = normalizedProgress
+                progress = normalizedProgress,
+                badgeText = badgeText,
+                badgeTone = badgeTone
             )
             CardText(
                 title = title,
                 subtitle = subtitle,
                 metadata = metadata,
-                badgeText = badgeText,
+                badgeText = null,
                 badgeTone = badgeTone,
                 modifier = Modifier.padding(A2Spacing.sm)
             )
@@ -284,16 +327,266 @@ private fun A2ContentCardImpl(
     }
 }
 
+/** Canonical A2 poster geometry with a responsive 2:3 mobile/tablet artwork surface. */
+@Composable
+private fun PosterCardLayout(
+    modifier: Modifier,
+    title: String,
+    subtitle: String?,
+    metadata: String?,
+    placeholderIcon: ImageVector,
+    artworkContentDescription: String?,
+    artwork: (@Composable BoxScope.() -> Unit)?,
+    progress: Float?,
+    badgeText: String?,
+    badgeTone: A2BadgeTone
+) {
+    val dimens = LocalImaxDimens.current
+    val isTv = dimens.touchTargetMin >= 56.dp
+    val artworkWidth = dimens.posterWidth
+
+    Column(
+        modifier = modifier.padding(A2Spacing.xs),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalAlignment = Alignment.Start
+    ) {
+        CardArtwork(
+            modifier = Modifier
+                .then(
+                    if (isTv) {
+                        Modifier.width(artworkWidth).height(260.dp)
+                    } else {
+                        Modifier.fillMaxWidth().aspectRatio(2f / 3f)
+                    }
+                ),
+            placeholderIcon = placeholderIcon,
+            artworkContentDescription = artworkContentDescription,
+            artwork = artwork,
+            progress = progress,
+            badgeText = badgeText,
+            badgeTone = badgeTone
+        )
+        CompactTwoLineCardText(
+            title = title,
+            secondary = combineCardMetadata(subtitle, metadata),
+            modifier = if (isTv) Modifier.width(artworkWidth) else Modifier.fillMaxWidth(),
+            textGap = 6.dp
+        )
+    }
+}
+
+/** A2 Continue Watching reserves a dedicated artwork band and a non-clipping info band. */
+@Composable
+private fun ContinueWatchingCardLayout(
+    modifier: Modifier,
+    title: String,
+    subtitle: String?,
+    metadata: String?,
+    placeholderIcon: ImageVector,
+    artworkContentDescription: String?,
+    artwork: (@Composable BoxScope.() -> Unit)?,
+    progress: Float?,
+    badgeText: String?,
+    badgeTone: A2BadgeTone
+) {
+    val dimens = LocalImaxDimens.current
+    val isTv = dimens.touchTargetMin >= 56.dp
+
+    Column(modifier = modifier) {
+        CardArtwork(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(if (isTv) 112.dp else 80.dp),
+            placeholderIcon = placeholderIcon,
+            artworkContentDescription = artworkContentDescription,
+            artwork = artwork,
+            progress = progress,
+            badgeText = badgeText,
+            badgeTone = badgeTone
+        )
+        DenseThreeLineCardText(
+            title = title,
+            subtitle = subtitle,
+            metadata = metadata,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(if (isTv) 80.dp else 60.dp)
+                .padding(horizontal = A2Spacing.xs, vertical = A2Spacing.xxs)
+        )
+    }
+}
+
+/** Canonical favorite/landscape card: 272 x 192 dp on TV with 256 x 126 dp artwork. */
+@Composable
+private fun LandscapeCardLayout(
+    modifier: Modifier,
+    title: String,
+    subtitle: String?,
+    metadata: String?,
+    placeholderIcon: ImageVector,
+    artworkContentDescription: String?,
+    artwork: (@Composable BoxScope.() -> Unit)?,
+    progress: Float?,
+    badgeText: String?,
+    badgeTone: A2BadgeTone
+) {
+    val dimens = LocalImaxDimens.current
+    val isTv = dimens.touchTargetMin >= 56.dp
+
+    Column(
+        modifier = modifier.padding(A2Spacing.xs),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        CardArtwork(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (isTv) {
+                        Modifier.height(126.dp)
+                    } else {
+                        Modifier.aspectRatio(16f / 9f)
+                    }
+                ),
+            placeholderIcon = placeholderIcon,
+            artworkContentDescription = artworkContentDescription,
+            artwork = artwork,
+            progress = progress,
+            badgeText = badgeText,
+            badgeTone = badgeTone
+        )
+        CompactTwoLineCardText(
+            title = title,
+            secondary = combineCardMetadata(subtitle, metadata),
+            modifier = Modifier.fillMaxWidth(),
+            textGap = if (isTv) 2.dp else A2Spacing.xxs
+        )
+    }
+}
+
+@Composable
+private fun CompactTwoLineCardText(
+    title: String,
+    secondary: String?,
+    modifier: Modifier,
+    textGap: androidx.compose.ui.unit.Dp
+) {
+    val dimens = LocalImaxDimens.current
+    val isTv = dimens.touchTargetMin >= 56.dp
+    val isTablet = !isTv && dimens.gridColumns >= 4
+    val titleStyle = MaterialTheme.typography.titleSmall.copy(
+        fontSize = when {
+            isTv -> 19.sp
+            isTablet -> 16.sp
+            else -> 13.sp
+        },
+        lineHeight = when {
+            isTv -> 20.sp
+            isTablet -> 20.sp
+            else -> 16.sp
+        },
+        fontWeight = FontWeight.SemiBold
+    )
+    val metadataStyle = MaterialTheme.typography.labelSmall.copy(
+        fontSize = when {
+            isTv -> 18.sp
+            isTablet -> dimens.metadataTextSize
+            else -> 12.sp
+        },
+        lineHeight = when {
+            isTv -> 20.sp
+            isTablet -> 18.sp
+            else -> 14.sp
+        },
+        fontWeight = FontWeight.Medium
+    )
+
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(textGap)) {
+        Text(
+            text = title,
+            color = ImaxColors.TextPrimary,
+            style = titleStyle,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (secondary != null) {
+            Text(
+                text = secondary,
+                color = ImaxColors.TextSecondary,
+                style = metadataStyle,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun DenseThreeLineCardText(
+    title: String,
+    subtitle: String?,
+    metadata: String?,
+    modifier: Modifier
+) {
+    val dimens = LocalImaxDimens.current
+    val isTv = dimens.touchTargetMin >= 56.dp
+    val titleStyle = MaterialTheme.typography.titleSmall.copy(
+        fontSize = if (isTv) 18.sp else 14.sp,
+        lineHeight = if (isTv) 20.sp else 18.sp,
+        fontWeight = FontWeight.SemiBold
+    )
+    val supportingStyle = MaterialTheme.typography.bodySmall.copy(
+        fontSize = dimens.metadataTextSize,
+        lineHeight = if (isTv) 18.sp else 15.sp
+    )
+
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Text(
+            text = title,
+            color = ImaxColors.TextPrimary,
+            style = titleStyle,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (subtitle != null) {
+            Text(
+                text = subtitle,
+                color = ImaxColors.TextSecondary,
+                style = supportingStyle,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (metadata != null) {
+            Text(
+                text = metadata,
+                color = ImaxColors.TextTertiary,
+                style = supportingStyle,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+private fun combineCardMetadata(subtitle: String?, metadata: String?): String? =
+    listOfNotNull(subtitle, metadata)
+        .filter(String::isNotBlank)
+        .joinToString(" • ")
+        .takeIf(String::isNotBlank)
+
 @Composable
 private fun CardArtwork(
     modifier: Modifier,
     placeholderIcon: ImageVector,
     artworkContentDescription: String?,
     artwork: (@Composable BoxScope.() -> Unit)?,
-    progress: Float?
+    progress: Float?,
+    badgeText: String? = null,
+    badgeTone: A2BadgeTone = A2BadgeTone.Neutral
 ) {
     Box(
         modifier = modifier
+            .clip(A2Shape.small)
             .background(
                 Brush.verticalGradient(
                     colors = listOf(ImaxColors.SurfaceElevated, ImaxColors.SurfaceVariant)
@@ -307,12 +600,24 @@ private fun CardArtwork(
         if (artwork != null) {
             artwork()
         } else {
-            Icon(
-                imageVector = placeholderIcon,
-                contentDescription = null,
-                tint = ImaxColors.TextTertiary,
-                modifier = Modifier.size(32.dp)
+            A2ArtworkFallback(
+                seed = artworkContentDescription.orEmpty() + placeholderIcon.hashCode(),
+                modifier = Modifier.fillMaxWidth().fillMaxHeight()
             )
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(A2Shape.full)
+                    .background(ImaxColors.Background.copy(alpha = 0.52f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = placeholderIcon,
+                    contentDescription = null,
+                    tint = ImaxColors.TextSecondary,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
         }
         Box(
             modifier = Modifier
@@ -323,18 +628,30 @@ private fun CardArtwork(
                     Brush.verticalGradient(listOf(Color.Transparent, ImaxColors.CardBackground))
                 )
         )
+        if (badgeText != null) {
+            A2Badge(
+                text = badgeText,
+                tone = badgeTone,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(A2Spacing.xs)
+            )
+        }
         if (progress != null) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(4.dp)
                     .align(Alignment.BottomCenter)
+                    .padding(horizontal = A2Spacing.xs, vertical = 5.dp)
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(A2Shape.full)
                     .background(ImaxColors.SurfaceElevated)
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(progress)
                         .fillMaxHeight()
+                        .clip(A2Shape.full)
                         .background(ImaxColors.Primary)
                 )
             }
@@ -391,7 +708,7 @@ private fun defaultCardIcon(kind: A2ContentCardKind): ImageVector = when (kind) 
     A2ContentCardKind.Channel,
     A2ContentCardKind.Programme -> Icons.Filled.LiveTv
     A2ContentCardKind.Playlist,
-    A2ContentCardKind.Category -> Icons.Filled.PlaylistPlay
+    A2ContentCardKind.Category -> Icons.AutoMirrored.Filled.PlaylistPlay
     A2ContentCardKind.Movie,
     A2ContentCardKind.Series,
     A2ContentCardKind.Landscape,
