@@ -2604,9 +2604,6 @@ private fun ChannelSwitchSheet(
                                         .graphicsLayer {
                                             scaleX = if (isFocused) 1.025f else 1f
                                             scaleY = if (isFocused) 1.025f else 1f
-                                            shadowElevation = if (isFocused) 18.dp.toPx() else 0f
-                                            ambientShadowColor = ImaxColors.FocusGlow
-                                            spotShadowColor = ImaxColors.FocusGlow
                                             shape = itemShape
                                             clip = false
                                         }

@@ -280,6 +280,7 @@ fun PosterImage(
     onError: () -> Unit = {}
 ) {
     val safeUrl = url.takeIf(::isUsableArtworkUrl)
+    val isTvLayout = LocalImaxDimens.current.touchTargetMin >= 56.dp
     var isLoading by remember { mutableStateOf(true) }
     var hasImageError by remember(url) { mutableStateOf(false) }
 
@@ -287,7 +288,7 @@ fun PosterImage(
         AsyncImage(
             model = ImageRequest.Builder(LocalContext.current)
                 .data(safeUrl)
-                .crossfade(true)
+                .crossfade(!isTvLayout)
                 .build(),
             contentDescription = contentDescription,
             contentScale = contentScale,
@@ -387,6 +388,12 @@ private fun channelMonogram(title: String): String {
 
 @Composable
 fun ShimmerBox(modifier: Modifier = Modifier) {
+    val isTvLayout = LocalImaxDimens.current.touchTargetMin >= 56.dp
+    if (isTvLayout) {
+        Box(modifier = modifier.background(ImaxColors.Shimmer))
+        return
+    }
+
     val transition = rememberInfiniteTransition(label = "shimmer")
     val shimmerOffset by transition.animateFloat(
         initialValue = 0f,
@@ -632,9 +639,6 @@ fun TvCategoryItem(
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-                shadowElevation = if (isFocused) 20.dp.toPx() else 0f
-                ambientShadowColor = ImaxColors.FocusGlow
-                spotShadowColor = ImaxColors.FocusGlow
             }
             .clip(RoundedCornerShape(8.dp))
             .background(bg)

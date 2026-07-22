@@ -9,19 +9,19 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 
-internal const val A2_TV_REFERENCE_WIDTH_PX = 1920f
+internal const val A2_TV_COMFORTABLE_WIDTH_UNITS = 1536f
 
 /**
- * The approved TV boards are authored on a 1920 px-wide canvas. Android TV commonly reports a
- * 960 dp-wide logical viewport at 2x density, so applying the Figma numbers as ordinary dp values
- * doubles every rail, card and type size. Normalize the TV composition to the reference canvas
- * while still scaling proportionally on 720p and 4K displays.
+ * TV manufacturers expose inconsistent logical densities. Mapping the approved 1920 px boards
+ * one-to-one made 96 dp navigation and 56 dp focus targets only 96/56 physical pixels on common
+ * 1080p televisions, which is too small at viewing distance. Use a 1536-unit comfortable viewport:
+ * 1080p renders at 1.25x, while 720p and 4K remain proportional and readable.
  */
 internal fun a2TvDesignDensity(
     systemScreenWidthDp: Int,
     systemDensity: Float
-): Float = ((systemScreenWidthDp * systemDensity) / A2_TV_REFERENCE_WIDTH_PX)
-    .coerceIn(0.5f, 4f)
+): Float = ((systemScreenWidthDp * systemDensity) / A2_TV_COMFORTABLE_WIDTH_UNITS)
+    .coerceIn(0.75f, 4f)
 
 private val ImaxDarkColorScheme = darkColorScheme(
     primary = ImaxColors.Primary,

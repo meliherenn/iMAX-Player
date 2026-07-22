@@ -955,9 +955,6 @@ private fun GuideChannelCell(
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-                shadowElevation = if (showFocus) 16.dp.toPx() else 0f
-                ambientShadowColor = ImaxColors.FocusGlow
-                spotShadowColor = ImaxColors.FocusGlow
             }
             .border(
                 if (showFocus) 4.dp else 1.dp,
@@ -1059,9 +1056,6 @@ private fun GuideProgramCell(
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-                shadowElevation = if (showFocus) 16.dp.toPx() else 0f
-                ambientShadowColor = ImaxColors.FocusGlow
-                spotShadowColor = ImaxColors.FocusGlow
             }
             .border(
                 if (showFocus) 4.dp else 1.dp,

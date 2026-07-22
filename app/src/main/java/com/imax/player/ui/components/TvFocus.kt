@@ -51,8 +51,6 @@ fun rememberTvFocusVisualState(
     selectedFocusedAccentColor: Color = ImaxColors.FocusBorder
 ): TvFocusVisualState {
     val isFocusedAndSelected = isFocused && isSelected
-    val animationSpec = tween<Dp>(A2Motion.StandardMillis)
-
     val scale by animateFloatAsState(
         targetValue = when {
             isFocusedAndSelected || isFocused -> A2Motion.FocusScale
@@ -60,14 +58,6 @@ fun rememberTvFocusVisualState(
         },
         animationSpec = tween(A2Motion.StandardMillis),
         label = "tvFocusScale"
-    )
-    val shadowElevation by animateDpAsState(
-        targetValue = when {
-            isFocusedAndSelected || isFocused -> 20.dp
-            else -> 0.dp
-        },
-        animationSpec = animationSpec,
-        label = "tvFocusShadow"
     )
     val borderWidth by animateDpAsState(
         targetValue = when {
@@ -134,22 +124,19 @@ fun rememberTvFocusVisualState(
             isSelected -> 4.dp
             else -> 0.dp
         },
-        animationSpec = animationSpec,
+        animationSpec = tween(A2Motion.StandardMillis),
         label = "tvFocusAccentWidth"
     )
 
     return TvFocusVisualState(
         scale = scale,
-        shadowElevation = shadowElevation,
+        // Blur shadows are disproportionately expensive on entry-level TV GPUs. The strong
+        // border, surface change and scale retain an unmistakable premium focus treatment.
+        shadowElevation = 0.dp,
         borderWidth = borderWidth,
         backgroundColor = backgroundColor,
         borderColor = borderColor,
-        glowColor = when {
-            isFocusedAndSelected -> selectedFocusedBorderColor.copy(alpha = 0.14f)
-            isFocused -> focusedBorderColor.copy(alpha = 0.14f)
-            isSelected -> selectedBorderColor.copy(alpha = 0.18f)
-            else -> Color.Transparent
-        },
+        glowColor = Color.Transparent,
         contentColor = contentColor,
         secondaryContentColor = secondaryContentColor,
         accentColor = accentColor,

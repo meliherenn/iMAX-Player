@@ -189,9 +189,9 @@ private fun A2ActionButtonImpl(
                 this.alpha = alpha
             }
             .then(
-                if (focused) {
+                if (focused && dimens.touchTargetMin < 56.dp) {
                     Modifier.shadow(
-                        elevation = if (dimens.touchTargetMin >= 56.dp) 12.dp else 6.dp,
+                        elevation = 6.dp,
                         shape = A2Shape.medium,
                         ambientColor = ImaxColors.FocusGlow,
                         spotColor = ImaxColors.FocusGlow

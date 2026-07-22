@@ -129,12 +129,12 @@ private fun TvHomeContent(
         favoriteMovies
     ) {
         when {
+            latestMovies.isNotEmpty() -> "hero"
             state.continueWatching.isNotEmpty() -> {
                 val item = state.continueWatching.first()
                 "continue-${item.contentType.name}-${item.id}"
             }
 
-            latestMovies.isNotEmpty() -> "movie-${latestMovies.first().id}"
             latestSeries.isNotEmpty() -> "series-${latestSeries.first().id}"
             recentChannels.isNotEmpty() -> "channel-${recentChannels.first().id}"
             favoriteMovies.isNotEmpty() -> "favorite-${favoriteMovies.first().id}"
@@ -185,6 +185,11 @@ private fun TvHomeContent(
                 item(key = "tv-home-featured") {
                     TvHeroBanner(
                         state = state,
+                        initialFocusRequester = if (initialContentFocusKey == "hero") {
+                            initialContentFocusRequester
+                        } else {
+                            null
+                        },
                         onSearch = { onNavigate(Routes.SEARCH) },
                         onPlay = onPlayContent,
                         onDetail = onContentClick
@@ -629,6 +634,7 @@ private fun HomeBrowseShortcut(
 @Composable
 private fun TvHeroBanner(
     state: HomeState,
+    initialFocusRequester: FocusRequester?,
     onSearch: () -> Unit,
     onPlay: (String, String, Long, String, Long) -> Unit,
     onDetail: (Long, String) -> Unit
@@ -665,6 +671,7 @@ private fun TvHeroBanner(
             )
             HeroCopy(
                 featured = featured,
+                initialFocusRequester = initialFocusRequester,
                 onPlay = onPlay,
                 onDetail = onDetail,
                 isTv = true,
@@ -779,6 +786,7 @@ private fun HeroCopy(
     onPlay: (String, String, Long, String, Long) -> Unit,
     onDetail: (Long, String) -> Unit,
     isTv: Boolean,
+    initialFocusRequester: FocusRequester? = null,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -842,6 +850,7 @@ private fun HeroCopy(
                 text = stringResource(R.string.action_play),
                 icon = Icons.Filled.PlayArrow,
                 isTv = isTv,
+                focusRequester = initialFocusRequester,
                 onClick = {
                     onPlay(featured.streamUrl, featured.name, featured.id, "MOVIE", featured.lastPosition)
                 }
