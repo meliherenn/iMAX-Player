@@ -180,7 +180,14 @@ class DetailViewModel @Inject constructor(
             _state.update { it.copy(isEnrichingMetadata = true) }
             val metadata = contentRepository.enrichMetadata(movie.name, movie.year, ContentType.MOVIE, movie.tmdbId)
             if (metadata != null) {
-                contentRepository.updateMovieWithMetadata(movie.id, metadata)
+                val identityCorrected = movie.tmdbId > 0 && metadata.tmdbId > 0 &&
+                    movie.tmdbId != metadata.tmdbId
+                contentRepository.updateMovieWithMetadata(
+                    movieId = movie.id,
+                    metadata = metadata,
+                    replaceExistingArtwork = identityCorrected,
+                    replaceExistingIdentity = identityCorrected
+                )
                 val updated = contentRepository.getMovie(movie.id)?.mergeWith(metadata)
                 _state.update { 
                     it.copy(
@@ -229,7 +236,14 @@ class DetailViewModel @Inject constructor(
             _state.update { it.copy(isEnrichingMetadata = true) }
             val metadata = contentRepository.enrichMetadata(series.name, series.year, ContentType.SERIES, series.tmdbId)
             if (metadata != null) {
-                contentRepository.updateSeriesWithMetadata(series.id, metadata)
+                val identityCorrected = series.tmdbId > 0 && metadata.tmdbId > 0 &&
+                    series.tmdbId != metadata.tmdbId
+                contentRepository.updateSeriesWithMetadata(
+                    seriesId = series.id,
+                    metadata = metadata,
+                    replaceExistingArtwork = identityCorrected,
+                    replaceExistingIdentity = identityCorrected
+                )
                 val updated = contentRepository.getSeriesById(series.id)?.mergeWith(metadata)
                 _state.update { 
                     it.copy(

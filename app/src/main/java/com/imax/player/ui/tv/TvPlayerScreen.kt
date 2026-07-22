@@ -278,6 +278,16 @@ internal fun tvPlayerHiddenDirectionalAction(
 internal fun tvSeekStepSeconds(stepMs: Long): Long =
     (((stepMs.coerceAtLeast(1L) - 1L) / 1_000L) + 1L).coerceAtLeast(1L)
 
+internal fun tvSeekStepForRepeat(baseStepMs: Long, repeatCount: Int): Long {
+    val multiplier = when {
+        repeatCount >= 12 -> 4L
+        repeatCount >= 5 -> 2L
+        else -> 1L
+    }
+    val safeBase = baseStepMs.coerceAtLeast(0L)
+    return if (safeBase > Long.MAX_VALUE / multiplier) Long.MAX_VALUE else safeBase * multiplier
+}
+
 internal fun tvResolvedScrubPosition(
     enginePosition: Long,
     localPosition: Long,
@@ -1072,7 +1082,7 @@ fun TvPlayerScreen(
     LaunchedEffect(transientZapVersion) {
         if (transientZapAction == null) return@LaunchedEffect
         val version = transientZapVersion
-        kotlinx.coroutines.delay(900)
+        kotlinx.coroutines.delay(if (transientSeekPosition != null) 1_600L else 900L)
         if (transientZapVersion == version) {
             clearTransientZapFeedback()
         }
@@ -1207,7 +1217,10 @@ fun TvPlayerScreen(
         return true
     }
 
-    fun handleRemotePrevious(revealOverlayForVodSeek: Boolean = overlayVisible): Boolean {
+    fun handleRemotePrevious(
+        revealOverlayForVodSeek: Boolean = overlayVisible,
+        seekStepMs: Long = settings.seekBackwardMs
+    ): Boolean {
         if (activePanel != TvPlayerPanel.NONE) return false
 
         registerInteraction()
@@ -1228,7 +1241,7 @@ fun TvPlayerScreen(
             }
         } else {
             seekVodWithoutInterruptingPlayback(
-                deltaMs = -settings.seekBackwardMs,
+                deltaMs = -seekStepMs,
                 action = TvOverlayAction.MAIN_PREVIOUS,
                 revealOverlay = revealOverlayForVodSeek
             )
@@ -1236,7 +1249,10 @@ fun TvPlayerScreen(
         return true
     }
 
-    fun handleRemoteNext(revealOverlayForVodSeek: Boolean = overlayVisible): Boolean {
+    fun handleRemoteNext(
+        revealOverlayForVodSeek: Boolean = overlayVisible,
+        seekStepMs: Long = settings.seekForwardMs
+    ): Boolean {
         if (activePanel != TvPlayerPanel.NONE) return false
 
         registerInteraction()
@@ -1257,7 +1273,7 @@ fun TvPlayerScreen(
             }
         } else {
             seekVodWithoutInterruptingPlayback(
-                deltaMs = settings.seekForwardMs,
+                deltaMs = seekStepMs,
                 action = TvOverlayAction.MAIN_NEXT,
                 revealOverlay = revealOverlayForVodSeek
             )
@@ -1352,9 +1368,19 @@ fun TvPlayerScreen(
 
                     event.isTvPauseKey() -> handleRemotePlayPause(forcePlay = false)
 
-                    event.isTvPreviousShortcutKey() -> handleRemotePrevious()
+                    event.isTvPreviousShortcutKey() -> handleRemotePrevious(
+                        seekStepMs = tvSeekStepForRepeat(
+                            settings.seekBackwardMs,
+                            event.nativeKeyEvent.repeatCount
+                        )
+                    )
 
-                    event.isTvNextShortcutKey() -> handleRemoteNext()
+                    event.isTvNextShortcutKey() -> handleRemoteNext(
+                        seekStepMs = tvSeekStepForRepeat(
+                            settings.seekForwardMs,
+                            event.nativeKeyEvent.repeatCount
+                        )
+                    )
 
                     event.isTvMenuKey() && activePanel == TvPlayerPanel.NONE -> {
                         openRemotePanel(TvPlayerPanel.SETTINGS, TvOverlayAction.SETTINGS)
@@ -1427,7 +1453,13 @@ fun TvPlayerScreen(
                             ) {
                                 TvPlayerHiddenDirectionalAction.OPEN_CHANNELS -> openLiveChannelPanel()
                                 TvPlayerHiddenDirectionalAction.SEEK_BACKWARD ->
-                                    handleRemotePrevious(revealOverlayForVodSeek = false)
+                                    handleRemotePrevious(
+                                        revealOverlayForVodSeek = false,
+                                        seekStepMs = tvSeekStepForRepeat(
+                                            settings.seekBackwardMs,
+                                            event.nativeKeyEvent.repeatCount
+                                        )
+                                    )
                                 else -> true
                             }
                         } else {
@@ -1457,7 +1489,13 @@ fun TvPlayerScreen(
                             ) {
                                 TvPlayerHiddenDirectionalAction.OPEN_EPG -> openLiveEpgPanel()
                                 TvPlayerHiddenDirectionalAction.SEEK_FORWARD ->
-                                    handleRemoteNext(revealOverlayForVodSeek = false)
+                                    handleRemoteNext(
+                                        revealOverlayForVodSeek = false,
+                                        seekStepMs = tvSeekStepForRepeat(
+                                            settings.seekForwardMs,
+                                            event.nativeKeyEvent.repeatCount
+                                        )
+                                    )
                                 else -> true
                             }
                         } else {
@@ -1578,6 +1616,7 @@ fun TvPlayerScreen(
                 onActionFocused = { action ->
                     currentOverlayAction = action
                     lastOverlayAction = action
+                    requestedOverlayAction = action
                     registerInteraction()
                 },
                 seekBackwardMs = settings.seekBackwardMs,
@@ -2070,7 +2109,7 @@ private fun TvPlaybackOverlay(
                     downFocusRequester = overlayActionRequesters.getValue(TvOverlayAction.PLAY_PAUSE),
                     onSeekTo = onSeekTo,
                     onFocused = { onActionFocused(TvOverlayAction.SEEK) },
-                    modifier = Modifier.fillMaxWidth(0.8f)
+                    modifier = Modifier.fillMaxWidth()
                 )
             } else if (isLivePlayback) {
                 Row(
@@ -4230,9 +4269,13 @@ internal fun TvSeekBar(
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 when (event.key) {
                     Key.DirectionLeft -> {
+                        val stepMs = tvSeekStepForRepeat(
+                            backwardStepMs,
+                            event.nativeKeyEvent.repeatCount
+                        )
                         scrubPosition = resolveRelativeSeekPosition(
                             currentPosition = scrubPosition,
-                            deltaMs = -backwardStepMs.coerceAtLeast(0L),
+                            deltaMs = -stepMs,
                             duration = duration,
                             isSeekable = true
                         ) ?: scrubPosition
@@ -4241,9 +4284,13 @@ internal fun TvSeekBar(
                         true
                     }
                     Key.DirectionRight -> {
+                        val stepMs = tvSeekStepForRepeat(
+                            forwardStepMs,
+                            event.nativeKeyEvent.repeatCount
+                        )
                         scrubPosition = resolveRelativeSeekPosition(
                             currentPosition = scrubPosition,
-                            deltaMs = forwardStepMs.coerceAtLeast(0L),
+                            deltaMs = stepMs,
                             duration = duration,
                             isSeekable = true
                         ) ?: scrubPosition

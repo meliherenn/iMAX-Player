@@ -33,6 +33,45 @@ data class MetadataResult(
     val confidence: Double = 0.0
 )
 
+internal fun metadataTitleSimilarity(
+    requestedTitle: String,
+    candidateTitle: String?,
+    candidateOriginalTitle: String?
+): Double {
+    val queries = StringUtils.metadataSearchTitleVariants(requestedTitle)
+    val candidates = listOfNotNull(candidateTitle, candidateOriginalTitle)
+        .filter(String::isNotBlank)
+    return queries.flatMap { query ->
+        candidates.map { candidate -> StringUtils.fuzzyMatchScore(query, candidate) }
+    }.maxOrNull() ?: 0.0
+}
+
+internal fun isPlausibleDirectMetadataMatch(
+    requestedTitle: String,
+    requestedYear: Int,
+    detail: TmdbDetailResponse
+): Boolean {
+    val similarity = metadataTitleSimilarity(
+        requestedTitle = requestedTitle,
+        candidateTitle = detail.title ?: detail.name,
+        candidateOriginalTitle = detail.originalTitle ?: detail.originalName
+    )
+    val candidateYear = StringUtils.extractYear(detail.releaseDate ?: detail.firstAirDate)
+    val yearDifference = if (requestedYear > 0 && candidateYear != null) {
+        kotlin.math.abs(requestedYear - candidateYear)
+    } else {
+        null
+    }
+
+    return when {
+        yearDifference != null && yearDifference > 5 -> false
+        similarity >= 0.97 && (yearDifference == null || yearDifference <= 3) -> true
+        similarity >= 0.88 && (yearDifference == null || yearDifference <= 2) -> true
+        similarity >= 0.72 && yearDifference != null && yearDifference <= 1 -> true
+        else -> false
+    }
+}
+
 @Singleton
 class MetadataProvider @Inject constructor(
     private val tmdbApi: TmdbApi,
@@ -48,10 +87,13 @@ class MetadataProvider @Inject constructor(
 
     // Minimum confidence to accept a TMDB match
     companion object {
-        private const val MIN_CONFIDENCE_SCORE = 35.0
+        private const val MIN_CONFIDENCE_SCORE = 55.0
+        private const val MIN_TITLE_SIMILARITY_WITH_YEAR = 0.72
+        private const val MIN_TITLE_SIMILARITY_WITHOUT_YEAR = 0.82
         private const val SHORT_TITLE_THRESHOLD = 3
         private const val SHORT_TITLE_MIN_CONFIDENCE = 50.0
         private const val CACHE_TTL_MS = 7 * 24 * 3600 * 1000L
+        private const val CACHE_MATCH_VERSION = 2
         private const val TURKISH_METADATA_LANGUAGE = "tr-TR"
         private const val ENGLISH_FALLBACK_LANGUAGE = "en-US"
     }
@@ -67,7 +109,12 @@ class MetadataProvider @Inject constructor(
         if (normalizedSearchLength(normalizedTitle) <= SHORT_TITLE_THRESHOLD) return null
 
         val languageTag = currentLanguageTag()
-        val cached = cacheDao.find(normalizedTitle, year, languageTag, contentType.name) ?: return null
+        val cached = cacheDao.find(
+            normalizedTitle,
+            year,
+            languageTag,
+            metadataCacheType(contentType)
+        ) ?: return null
 
         return if (isFreshUsableCache(cached)) {
             cached.toResult()
@@ -97,12 +144,13 @@ class MetadataProvider @Inject constructor(
 
             val languageTag = currentLanguageTag()
             val canUseTitleCache = normalizedSearchLength(cleanTitle) > SHORT_TITLE_THRESHOLD
+            val cacheType = metadataCacheType(contentType)
 
             // Check locale-aware cache. Skip partial caches so blank detail pages can be repaired.
-            val cached = if (tmdbId > 0) {
-                cacheDao.findByTmdbId(tmdbId, languageTag, contentType.name)
-            } else if (canUseTitleCache) {
-                cacheDao.find(normalizedTitle, effectiveYear, languageTag, contentType.name)
+            // Title ownership is mandatory: a provider can attach the same stale TMDB id to
+            // unrelated rows, so an id-only cache lookup can leak one title into another.
+            val cached = if (canUseTitleCache) {
+                cacheDao.find(normalizedTitle, effectiveYear, languageTag, cacheType)
             } else {
                 null
             }
@@ -112,18 +160,38 @@ class MetadataProvider @Inject constructor(
             }
 
             if (tmdbId > 0) {
-                val localizedDetail = fetchDetailByTmdbId(tmdbId, contentType, languageTag) ?: return null
-                val fallbackDetail = fetchFallbackDetailIfNeeded(localizedDetail, contentType, tmdbId, languageTag)
-                val result = buildResult(
-                    detail = localizedDetail,
-                    fallbackDetail = fallbackDetail,
-                    bestMatch = null,
-                    effectiveYear = effectiveYear,
-                    confidence = 100.0,
-                    languageTag = languageTag
+                val localizedDetail = runCatching {
+                    fetchDetailByTmdbId(tmdbId, contentType, languageTag)
+                }.onFailure { error ->
+                    error.rethrowIfCancellation()
+                    Timber.w(
+                        "Provider TMDB id lookup failed for id=%d: %s; retrying by title",
+                        tmdbId,
+                        error.javaClass.simpleName
+                    )
+                }.getOrNull()
+                if (
+                    localizedDetail != null &&
+                    isPlausibleDirectMetadataMatch(title, effectiveYear, localizedDetail)
+                ) {
+                    val fallbackDetail = fetchFallbackDetailIfNeeded(localizedDetail, contentType, tmdbId, languageTag)
+                    val result = buildResult(
+                        detail = localizedDetail,
+                        fallbackDetail = fallbackDetail,
+                        bestMatch = null,
+                        effectiveYear = effectiveYear,
+                        confidence = 100.0,
+                        languageTag = languageTag
+                    )
+                    cacheResult(normalizedTitle, result, languageTag, contentType)
+                    return result.takeIf { it.hasUsableDetails() }
+                }
+                Timber.w(
+                    "Provider TMDB id=%d does not match title='%s' year=%d; retrying by title",
+                    tmdbId,
+                    cleanTitle,
+                    effectiveYear
                 )
-                cacheResult(normalizedTitle, result, languageTag, contentType)
-                return result.takeIf { it.hasUsableDetails() }
             }
 
             val searchResults = searchMetadataCandidates(cleanTitle, title, effectiveYear, contentType, languageTag)
@@ -134,10 +202,22 @@ class MetadataProvider @Inject constructor(
             }
 
             // Smart scoring to establish best match with confidence
-            val scoredResults = searchResults.distinctBy { "${it.detailType.name}:${it.result.id}" }.map { candidate ->
-                val score = calculateMatchScore(cleanTitle, title, effectiveYear, candidate.result, contentType)
-                Pair(candidate, score)
-            }.sortedByDescending { it.second }
+            val scoredResults = searchResults
+                .asSequence()
+                .filter { candidate -> candidate.detailType == contentType }
+                .distinctBy { "${it.detailType.name}:${it.result.id}" }
+                .map { candidate ->
+                    val score = calculateMatchScore(
+                        cleanTitle,
+                        title,
+                        effectiveYear,
+                        candidate.result,
+                        contentType
+                    )
+                    Pair(candidate, score)
+                }
+                .sortedByDescending { it.second }
+                .toList()
 
             val bestPair = scoredResults.firstOrNull() ?: return null
             val bestMatch = bestPair.first
@@ -153,8 +233,13 @@ class MetadataProvider @Inject constructor(
             }
 
             val bestTitleSim = getBestTitleSimilarity(cleanTitle, title, bestMatch.result)
-            if (bestTitleSim < 0.45) {
-                Timber.w("Title similarity too low ($bestTitleSim) for '$cleanTitle' vs '${bestMatch.result.title ?: bestMatch.result.name}' — rejecting")
+            val requiredTitleSimilarity = if (effectiveYear > 0) {
+                MIN_TITLE_SIMILARITY_WITH_YEAR
+            } else {
+                MIN_TITLE_SIMILARITY_WITHOUT_YEAR
+            }
+            if (bestTitleSim < requiredTitleSimilarity) {
+                Timber.w("Title similarity too low ($bestTitleSim, threshold=$requiredTitleSimilarity) for '$cleanTitle' vs '${bestMatch.result.title ?: bestMatch.result.name}' — rejecting")
                 return null
             }
 
@@ -229,6 +314,7 @@ class MetadataProvider @Inject constructor(
         languageTag: String
     ): List<SearchCandidate> {
         val queries = buildList {
+            addAll(StringUtils.metadataSearchTitleVariants(originalTitle))
             add(cleanTitle)
             val extractedTitle = StringUtils.extractYearFromTitle(originalTitle).first
             add(StringUtils.cleanTitleForSearch(extractedTitle))
@@ -281,7 +367,15 @@ class MetadataProvider @Inject constructor(
             for (language in languages) {
                 searchExpectedType(query, requestedYear, language)
             }
-            if (candidates.isNotEmpty()) break
+            val hasStrongTypedCandidate = candidates.any { candidate ->
+                candidate.detailType == contentType &&
+                    metadataTitleSimilarity(
+                        requestedTitle = query,
+                        candidateTitle = candidate.result.title ?: candidate.result.name,
+                        candidateOriginalTitle = candidate.result.originalTitle ?: candidate.result.originalName
+                    ) >= 0.88
+            }
+            if (hasStrongTypedCandidate) break
         }
 
         // Some providers place TV specials in a movie bucket (and vice versa). If the typed
@@ -429,7 +523,7 @@ class MetadataProvider @Inject constructor(
                 runtime = result.runtime,
                 rating = result.rating,
                 trailerUrl = result.trailerUrl,
-                contentType = contentType.name
+                contentType = metadataCacheType(contentType)
             )
         )
     }
@@ -467,8 +561,8 @@ class MetadataProvider @Inject constructor(
                 yearDiff == 0 -> 25.0
                 yearDiff == 1 -> 15.0
                 yearDiff == 2 -> 5.0
-                yearDiff <= 5 -> -5.0
-                else -> -15.0
+                yearDiff <= 5 -> -10.0
+                else -> -40.0
             }
         } else if (year > 0 && resultYear == null) {
             score -= 3.0 // Small penalty if we have year but result doesn't
@@ -512,7 +606,7 @@ class MetadataProvider @Inject constructor(
             "tv" -> ContentType.SERIES
             else -> expectedType
         }
-        if (resultType != expectedType) score -= 8.0
+        if (resultType != expectedType) score -= 40.0
 
         return score
     }
@@ -528,14 +622,16 @@ class MetadataProvider @Inject constructor(
         val resultTitle = result.title ?: result.name ?: ""
         val resultOriginalTitle = result.originalTitle ?: result.originalName ?: ""
 
-        val similarities = listOf(
-            StringUtils.fuzzyMatchScore(cleanTitle, resultTitle),
-            StringUtils.fuzzyMatchScore(cleanTitle, resultOriginalTitle),
-            StringUtils.fuzzyMatchScore(originalTitle, resultTitle),
-            StringUtils.fuzzyMatchScore(originalTitle, resultOriginalTitle)
-        )
+        val queryVariants = buildList {
+            add(cleanTitle)
+            addAll(StringUtils.metadataSearchTitleVariants(originalTitle))
+        }.distinctBy(StringUtils::normalizeTitle)
+        val resultVariants = listOf(resultTitle, resultOriginalTitle).filter(String::isNotBlank)
+        val similarities = queryVariants.flatMap { query ->
+            resultVariants.map { candidate -> StringUtils.fuzzyMatchScore(query, candidate) }
+        }
 
-        return similarities.max()
+        return similarities.maxOrNull() ?: 0.0
     }
 
     /**
@@ -586,6 +682,9 @@ class MetadataProvider @Inject constructor(
 
     private fun normalizedSearchLength(value: String): Int =
         StringUtils.normalizeTitle(value).count(Char::isLetterOrDigit)
+
+    private fun metadataCacheType(contentType: ContentType): String =
+        "${contentType.name}:v$CACHE_MATCH_VERSION"
 
     private fun MetadataResult.hasUsableDetails(): Boolean {
         return overview.isNotBlank() ||
