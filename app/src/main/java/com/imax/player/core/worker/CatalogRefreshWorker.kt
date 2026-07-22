@@ -11,6 +11,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.imax.player.core.common.Resource
+import com.imax.player.core.common.DeviceUtils
 import com.imax.player.core.common.rethrowIfCancellation
 import com.imax.player.core.database.PlaylistDao
 import com.imax.player.core.database.toModel
@@ -97,6 +98,12 @@ class CatalogRefreshWorker @AssistedInject constructor(
                 .build()
             val request = OneTimeWorkRequestBuilder<CatalogRefreshWorker>()
                 .setConstraints(constraints)
+                .setInitialDelay(
+                    catalogRefreshInitialDelaySeconds(
+                        isTv = DeviceUtils.resolveUiMode(context).isTv
+                    ),
+                    TimeUnit.SECONDS
+                )
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(
@@ -107,3 +114,6 @@ class CatalogRefreshWorker @AssistedInject constructor(
         }
     }
 }
+
+internal fun catalogRefreshInitialDelaySeconds(isTv: Boolean): Long =
+    if (isTv) 90L else 10L

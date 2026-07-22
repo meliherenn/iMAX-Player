@@ -767,9 +767,6 @@ private fun ChannelListItem(
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-                shadowElevation = if (isTv && isFocused) 16.dp.toPx() else 0f
-                ambientShadowColor = ImaxColors.FocusGlow
-                spotShadowColor = ImaxColors.FocusGlow
                 this.shape = itemShape
                 clip = false
             }

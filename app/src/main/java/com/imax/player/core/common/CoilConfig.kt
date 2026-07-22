@@ -1,5 +1,6 @@
 package com.imax.player.core.common
 
+import android.app.ActivityManager
 import android.content.Context
 import coil.ImageLoader
 import coil.disk.DiskCache
@@ -11,15 +12,21 @@ import java.util.concurrent.TimeUnit
 /**
  * Builds an optimized Coil [ImageLoader] with:
  * - 100 MB disk cache
- * - 64 MB memory cache
+ * - RAM-aware memory cache
  * - crossfade(300ms)
  * - Respectful cache policy
  */
 fun buildImaxImageLoader(context: Context, okHttpClient: OkHttpClient): ImageLoader {
+    val activityManager = context.getSystemService(ActivityManager::class.java)
+    val memoryCachePercent = imageMemoryCachePercent(
+        isLowRamDevice = activityManager?.isLowRamDevice == true,
+        memoryClassMb = activityManager?.memoryClass ?: 256
+    )
+
     return ImageLoader.Builder(context)
         .memoryCache {
             MemoryCache.Builder(context)
-                .maxSizePercent(0.25) // 25% of available memory
+                .maxSizePercent(memoryCachePercent)
                 .build()
         }
         .diskCache {
@@ -41,3 +48,8 @@ fun buildImaxImageLoader(context: Context, okHttpClient: OkHttpClient): ImageLoa
         .respectCacheHeaders(false) // Many image servers send no-cache headers
         .build()
 }
+
+internal fun imageMemoryCachePercent(
+    isLowRamDevice: Boolean,
+    memoryClassMb: Int
+): Double = if (isLowRamDevice || memoryClassMb <= 256) 0.12 else 0.20

@@ -549,9 +549,6 @@ private fun CollapsedDrawerPlate(
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-                shadowElevation = if (isFocused) 20.dp.toPx() else 0f
-                spotShadowColor = ImaxColors.FocusGlow
-                ambientShadowColor = ImaxColors.FocusGlow
                 shape = itemShape
                 clip = false
             }
@@ -632,9 +629,6 @@ private fun ExpandedDrawerPlate(
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-                shadowElevation = if (isFocused) 20.dp.toPx() else 0f
-                spotShadowColor = ImaxColors.FocusGlow
-                ambientShadowColor = ImaxColors.FocusGlow
                 shape = plateShape
                 clip = false
             }

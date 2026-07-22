@@ -176,13 +176,13 @@ class A2FoundationContractTest {
     }
 
     @Test
-    fun `TV design density keeps the approved canvas proportional across resolutions`() {
+    fun `TV design density keeps controls readable across resolutions`() {
         assertThat(a2TvDesignDensity(systemScreenWidthDp = 960, systemDensity = 2f))
-            .isEqualTo(1f)
+            .isEqualTo(1.25f)
         assertThat(a2TvDesignDensity(systemScreenWidthDp = 960, systemDensity = 4f))
-            .isEqualTo(2f)
+            .isEqualTo(2.5f)
         assertThat(a2TvDesignDensity(systemScreenWidthDp = 960, systemDensity = 1.5f))
-            .isEqualTo(0.75f)
+            .isEqualTo(0.9375f)
     }
 
     private fun Color.argbHex(): String =

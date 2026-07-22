@@ -178,9 +178,6 @@ fun TvRailCategoryItem(
                 scaleY = effectiveScale
                 this.shape = itemShape
                 clip = false
-                shadowElevation = if (isFocused) 20.dp.toPx() else 0f
-                ambientShadowColor = ImaxColors.FocusGlow
-                spotShadowColor = ImaxColors.FocusGlow
             }
             .clip(itemShape)
             .background(backgroundColor)

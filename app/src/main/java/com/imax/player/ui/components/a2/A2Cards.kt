@@ -195,9 +195,9 @@ private fun A2ContentCardImpl(
             this.alpha = alpha
         }
         .then(
-            if (focused) {
+            if (focused && dimens.touchTargetMin < 56.dp) {
                 Modifier.shadow(
-                    elevation = if (dimens.touchTargetMin >= 56.dp) 16.dp else 8.dp,
+                    elevation = 8.dp,
                     shape = A2Shape.medium,
                     ambientColor = ImaxColors.FocusGlow,
                     spotColor = ImaxColors.FocusGlow
