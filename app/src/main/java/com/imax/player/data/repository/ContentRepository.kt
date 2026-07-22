@@ -183,14 +183,22 @@ class ContentRepository @Inject constructor(
                 }
             }
 
+            val requestedTmdbId = providerMetadataResult?.tmdbId?.takeIf { it > 0 } ?: movie.tmdbId
             val fetched = metadataProvider.fetchMetadata(
                 title = movie.name,
                 year = movie.year,
                 contentType = ContentType.MOVIE,
-                tmdbId = providerMetadataResult?.tmdbId?.takeIf { it > 0 } ?: movie.tmdbId
+                tmdbId = requestedTmdbId
             )
-            if (fetched != null && fetched.improves(movie, replaceExistingArtwork)) {
-                updateMovieWithMetadata(movie.id, fetched, replaceExistingArtwork)
+            val identityCorrected = fetched != null && requestedTmdbId > 0 &&
+                fetched.tmdbId > 0 && fetched.tmdbId != requestedTmdbId
+            if (fetched != null && (fetched.improves(movie, replaceExistingArtwork) || identityCorrected)) {
+                updateMovieWithMetadata(
+                    movieId = movie.id,
+                    metadata = fetched,
+                    replaceExistingArtwork = replaceExistingArtwork || identityCorrected,
+                    replaceExistingIdentity = identityCorrected
+                )
                 return true
             }
             return providerMetadataResult?.improves(movie, replaceExistingArtwork) == true
@@ -380,14 +388,22 @@ class ContentRepository @Inject constructor(
                     if (providerResult.isCompleteCatalogMetadata()) return true
                 }
             }
+            val requestedTmdbId = providerMetadataResult?.tmdbId?.takeIf { it > 0 } ?: series.tmdbId
             val fetched = metadataProvider.fetchMetadata(
                 title = series.name,
                 year = series.year,
                 contentType = ContentType.SERIES,
-                tmdbId = providerMetadataResult?.tmdbId?.takeIf { it > 0 } ?: series.tmdbId
+                tmdbId = requestedTmdbId
             ) ?: return providerMetadataResult?.improves(series, replaceExistingArtwork) == true
-            if (!fetched.improves(series, replaceExistingArtwork)) return false
-            updateSeriesWithMetadata(series.id, fetched, replaceExistingArtwork)
+            val identityCorrected = requestedTmdbId > 0 && fetched.tmdbId > 0 &&
+                fetched.tmdbId != requestedTmdbId
+            if (!fetched.improves(series, replaceExistingArtwork) && !identityCorrected) return false
+            updateSeriesWithMetadata(
+                seriesId = series.id,
+                metadata = fetched,
+                replaceExistingArtwork = replaceExistingArtwork || identityCorrected,
+                replaceExistingIdentity = identityCorrected
+            )
             return true
         } finally {
             seriesArtworkRepairIds.remove(entity.id)
@@ -523,7 +539,8 @@ class ContentRepository @Inject constructor(
     suspend fun updateMovieWithMetadata(
         movieId: Long,
         metadata: MetadataResult,
-        replaceExistingArtwork: Boolean = false
+        replaceExistingArtwork: Boolean = false,
+        replaceExistingIdentity: Boolean = false
     ) {
         withContext(Dispatchers.IO) {
             val entity = movieDao.getById(movieId) ?: return@withContext
@@ -532,8 +549,8 @@ class ContentRepository @Inject constructor(
                 cast = metadata.cast.ifBlank { entity.cast },
                 director = metadata.director.ifBlank { entity.director },
                 genre = metadata.genre.ifBlank { entity.genre },
-                rating = if (entity.rating == 0.0 && metadata.rating > 0) metadata.rating else entity.rating,
-                year = if (entity.year == 0 && metadata.year > 0) metadata.year else entity.year,
+                rating = if ((replaceExistingIdentity || entity.rating == 0.0) && metadata.rating > 0) metadata.rating else entity.rating,
+                year = if ((replaceExistingIdentity || entity.year == 0) && metadata.year > 0) metadata.year else entity.year,
                 posterUrl = if (
                     isUsableArtworkUrl(metadata.posterUrl) &&
                     (replaceExistingArtwork || !isUsableArtworkUrl(entity.posterUrl))
@@ -542,9 +559,15 @@ class ContentRepository @Inject constructor(
                     isUsableArtworkUrl(metadata.backdropUrl) &&
                     (replaceExistingArtwork || !isUsableArtworkUrl(entity.backdropUrl))
                 ) metadata.backdropUrl else entity.backdropUrl,
-                tmdbId = if (entity.tmdbId == 0 && metadata.tmdbId > 0) metadata.tmdbId else entity.tmdbId,
-                imdbId = if (entity.imdbId.isBlank() && metadata.imdbId.isNotBlank()) metadata.imdbId else entity.imdbId,
-                duration = if (entity.duration == 0 && metadata.runtime > 0) metadata.runtime else entity.duration
+                tmdbId = if ((replaceExistingIdentity || entity.tmdbId == 0) && metadata.tmdbId > 0) metadata.tmdbId else entity.tmdbId,
+                imdbId = if (replaceExistingIdentity) {
+                    metadata.imdbId
+                } else if (entity.imdbId.isBlank() && metadata.imdbId.isNotBlank()) {
+                    metadata.imdbId
+                } else {
+                    entity.imdbId
+                },
+                duration = if ((replaceExistingIdentity || entity.duration == 0) && metadata.runtime > 0) metadata.runtime else entity.duration
             )
             movieDao.insertAll(listOf(updated))
         }
@@ -556,7 +579,8 @@ class ContentRepository @Inject constructor(
     suspend fun updateSeriesWithMetadata(
         seriesId: Long,
         metadata: MetadataResult,
-        replaceExistingArtwork: Boolean = false
+        replaceExistingArtwork: Boolean = false,
+        replaceExistingIdentity: Boolean = false
     ) {
         withContext(Dispatchers.IO) {
             val entity = seriesDao.getById(seriesId) ?: return@withContext
@@ -565,8 +589,8 @@ class ContentRepository @Inject constructor(
                 cast = metadata.cast.ifBlank { entity.cast },
                 director = metadata.director.ifBlank { entity.director },
                 genre = metadata.genre.ifBlank { entity.genre },
-                rating = if (entity.rating == 0.0 && metadata.rating > 0) metadata.rating else entity.rating,
-                year = if (entity.year == 0 && metadata.year > 0) metadata.year else entity.year,
+                rating = if ((replaceExistingIdentity || entity.rating == 0.0) && metadata.rating > 0) metadata.rating else entity.rating,
+                year = if ((replaceExistingIdentity || entity.year == 0) && metadata.year > 0) metadata.year else entity.year,
                 posterUrl = if (
                     isUsableArtworkUrl(metadata.posterUrl) &&
                     (replaceExistingArtwork || !isUsableArtworkUrl(entity.posterUrl))
@@ -575,8 +599,14 @@ class ContentRepository @Inject constructor(
                     isUsableArtworkUrl(metadata.backdropUrl) &&
                     (replaceExistingArtwork || !isUsableArtworkUrl(entity.backdropUrl))
                 ) metadata.backdropUrl else entity.backdropUrl,
-                tmdbId = if (entity.tmdbId == 0 && metadata.tmdbId > 0) metadata.tmdbId else entity.tmdbId,
-                imdbId = if (entity.imdbId.isBlank() && metadata.imdbId.isNotBlank()) metadata.imdbId else entity.imdbId
+                tmdbId = if ((replaceExistingIdentity || entity.tmdbId == 0) && metadata.tmdbId > 0) metadata.tmdbId else entity.tmdbId,
+                imdbId = if (replaceExistingIdentity) {
+                    metadata.imdbId
+                } else if (entity.imdbId.isBlank() && metadata.imdbId.isNotBlank()) {
+                    metadata.imdbId
+                } else {
+                    entity.imdbId
+                }
             )
             seriesDao.insertAll(listOf(updated))
         }

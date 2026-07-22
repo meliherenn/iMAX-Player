@@ -69,4 +69,17 @@ class StringUtilsTest {
         assertThat(StringUtils.cleanTitleForSearch("Savas Yolu + Warpath 2020 1080p"))
             .isEqualTo("Savas Yolu Warpath")
     }
+
+    @Test
+    fun `metadata search variants preserve full title and bilingual alternatives`() {
+        assertThat(
+            StringUtils.metadataSearchTitleVariants(
+                "TR | Sentetik Yol + Synthetic Road (2024) [4K]"
+            )
+        ).containsExactly(
+            "Sentetik Yol Synthetic Road",
+            "Sentetik Yol",
+            "Synthetic Road"
+        ).inOrder()
+    }
 }

@@ -101,6 +101,29 @@ object StringUtils {
     }
 
     /**
+     * Builds conservative TMDB query alternatives without discarding the complete title.
+     * Provider catalogs often join a localized and an original title with a spaced separator;
+     * searching the two halves as fallbacks improves coverage while the full title remains the
+     * first and safest query.
+     */
+    fun metadataSearchTitleVariants(title: String): List<String> {
+        val titleWithoutYear = extractYearFromTitle(title).first
+        val splitParts = titleWithoutYear.split(Regex("\\s+(?:\\+|/|\\||-|–|—)\\s+"))
+        val noiseTokens = setOf("tr", "en", "eng", "vod", "film", "movie", "sinema")
+
+        return buildList {
+            add(cleanTitleForSearch(title))
+            splitParts.forEach { part -> add(cleanTitleForSearch(part)) }
+        }
+            .map(String::trim)
+            .filter { candidate ->
+                val normalized = normalizeTitle(candidate)
+                normalized.length >= 2 && normalized !in noiseTokens
+            }
+            .distinctBy(::normalizeTitle)
+    }
+
+    /**
      * Extract year from a title string and return both the cleaned title and the year.
      * E.g. "The Matrix (1999)" -> Pair("The Matrix", 1999)
      * E.g. "Inception 2010 1080p" -> Pair("Inception 2010 1080p", 2010) (year from trailing position)

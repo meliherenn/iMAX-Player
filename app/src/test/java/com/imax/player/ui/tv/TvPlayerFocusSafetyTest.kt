@@ -175,6 +175,14 @@ class TvPlayerFocusSafetyTest {
     }
 
     @Test
+    fun `held seek accelerates without changing rapid individual press size`() {
+        assertThat(tvSeekStepForRepeat(10_000L, repeatCount = 0)).isEqualTo(10_000L)
+        assertThat(tvSeekStepForRepeat(10_000L, repeatCount = 4)).isEqualTo(10_000L)
+        assertThat(tvSeekStepForRepeat(10_000L, repeatCount = 5)).isEqualTo(20_000L)
+        assertThat(tvSeekStepForRepeat(10_000L, repeatCount = 12)).isEqualTo(40_000L)
+    }
+
+    @Test
     fun `right from the live categories panel is always owned by the panel transition`() {
         assertThat(
             tvPlayerPanelDirectionalAction(

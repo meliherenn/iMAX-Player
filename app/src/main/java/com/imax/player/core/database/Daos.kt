@@ -424,10 +424,10 @@ interface FavoriteDao {
 
 @Dao
 interface MetadataCacheDao {
-    @Query("SELECT * FROM metadata_cache WHERE title = :title AND (year = :year OR year = 0 OR :year = 0) AND language = :language AND (contentType = :contentType OR contentType = '') ORDER BY cachedAt DESC LIMIT 1")
+    @Query("SELECT * FROM metadata_cache WHERE title = :title AND (year = :year OR year = 0 OR :year = 0) AND language = :language AND contentType = :contentType ORDER BY cachedAt DESC LIMIT 1")
     suspend fun find(title: String, year: Int = 0, language: String = "", contentType: String = ""): MetadataCacheEntity?
 
-    @Query("SELECT * FROM metadata_cache WHERE tmdbId = :tmdbId AND language = :language AND (contentType = :contentType OR contentType = '') ORDER BY cachedAt DESC LIMIT 1")
+    @Query("SELECT * FROM metadata_cache WHERE tmdbId = :tmdbId AND language = :language AND contentType = :contentType ORDER BY cachedAt DESC LIMIT 1")
     suspend fun findByTmdbId(tmdbId: Int, language: String = "", contentType: String = ""): MetadataCacheEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
