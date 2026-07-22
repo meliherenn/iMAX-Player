@@ -1,22 +1,20 @@
 package com.imax.player.ui.mobile
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.LiveTv
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import com.imax.player.core.designsystem.theme.ImaxColors
+import com.imax.player.R
+import com.imax.player.core.designsystem.theme.A2Spacing
+import com.imax.player.ui.components.a2.A2StatusSurface
+import com.imax.player.ui.components.a2.A2StatusType
 import com.imax.player.ui.details.DetailScreen
 import com.imax.player.ui.home.HomeScreen
 import com.imax.player.ui.guide.TvGuideScreen
@@ -98,27 +96,18 @@ fun MobileLiveTvScreen(
                         onBack = { inlineChannel = null }
                     )
                 } else {
-                    // Placeholder
-                    androidx.compose.foundation.layout.Box(
+                    Box(
                         modifier = Modifier.fillMaxSize(),
-                        contentAlignment = androidx.compose.ui.Alignment.Center
+                        contentAlignment = Alignment.Center
                     ) {
-                        androidx.compose.foundation.layout.Column(
-                            horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
-                            verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
-                        ) {
-                            androidx.compose.material3.Icon(
-                                imageVector = androidx.compose.material.icons.Icons.Filled.LiveTv,
-                                contentDescription = null,
-                                tint = com.imax.player.core.designsystem.theme.ImaxColors.TextTertiary,
-                                modifier = Modifier.then(Modifier).size(64.dp)
-                            )
-                            androidx.compose.material3.Text(
-                                "Sol listeden bir kanal seçin",
-                                style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
-                                color = com.imax.player.core.designsystem.theme.ImaxColors.TextTertiary
-                            )
-                        }
+                        A2StatusSurface(
+                            type = A2StatusType.Empty,
+                            title = stringResource(R.string.a2_tablet_live_empty_title),
+                            message = stringResource(R.string.a2_tablet_live_empty_message),
+                            modifier = Modifier
+                                .padding(A2Spacing.lg)
+                                .widthIn(max = 440.dp)
+                        )
                     }
                 }
             }

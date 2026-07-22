@@ -204,6 +204,31 @@ class XmltvParserTest {
         assertThat(programs[0].posterUrl).isEqualTo("http://example.com/poster.jpg")
     }
 
+    @Test
+    fun `channel icon is captured and resolved through display name mapping`() = runTest {
+        val xml = """
+            <?xml version="1.0"?>
+            <tv>
+                <channel id="provider-random-id">
+                    <display-name>TR • Tele 1 HD</display-name>
+                    <icon src="https://images.example/tele1.png"/>
+                </channel>
+                <programme start="20260419090000 +0000" stop="20260419100000 +0000" channel="provider-random-id">
+                    <title>Morning Show</title>
+                </programme>
+            </tv>
+        """.trimIndent()
+
+        val result = parser.parseDocument(
+            xmlStream(xml),
+            channelIdMap = mapOf("tele-1" to "tele-1")
+        )
+
+        assertThat(result.channelIcons)
+            .containsEntry("tele-1", "https://images.example/tele1.png")
+        assertThat(result.programs).hasSize(1)
+    }
+
     // ─── EpgProgram UI model ─────────────────────────────────────────────────
 
     @Test

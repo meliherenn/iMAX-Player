@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -11,6 +12,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.navArgument
 import com.imax.player.ui.components.MobileScaffoldLayout
+import com.imax.player.ui.favorites.FavoritesScreen
 import com.imax.player.ui.mobile.MobileDetailScreen
 import com.imax.player.ui.mobile.MobileHomeScreen
 import com.imax.player.ui.mobile.MobileLiveTvScreen
@@ -37,7 +39,9 @@ fun MobileNavGraph(
 ) {
     val currentBackStack by navController.currentBackStackEntryAsState()
     val currentRoute = currentBackStack?.destination?.route ?: MOBILE_STARTUP
-    val showBottomNav = Routes.MOBILE_MAIN_TABS.any { currentRoute.startsWith(it) }
+    val isTablet = LocalConfiguration.current.smallestScreenWidthDp >= 600
+    val shellRoutes = if (isTablet) Routes.TABLET_MAIN_TABS else Routes.MOBILE_MAIN_TABS
+    val showNavigationShell = currentRoute in shellRoutes
 
     val navigateToTopLevel: (String) -> Unit = { route ->
         if (route == Routes.EXIT) {
@@ -53,9 +57,9 @@ fun MobileNavGraph(
         }
     }
 
-    if (showBottomNav) {
+    if (showNavigationShell) {
         MobileScaffoldLayout(
-            selectedRoute = if (currentRoute == Routes.TV_GUIDE) Routes.LIVE_TV else currentRoute,
+            selectedRoute = currentRoute,
             onNavigate = navigateToTopLevel
         ) { paddingValues ->
             MobileNavHostContent(
@@ -170,6 +174,28 @@ private fun MobileNavHostContent(
                 },
                 onPlayContent = { url, title, id, type ->
                     navController.navigate(Routes.player(url, title, id, type))
+                }
+            )
+        }
+
+        composable(Routes.FAVORITES) {
+            FavoritesScreen(
+                onMovieClick = { id ->
+                    navController.navigate(Routes.detail(id, "MOVIE"))
+                },
+                onSeriesClick = { id ->
+                    navController.navigate(Routes.detail(id, "SERIES"))
+                },
+                onPlayChannel = { url, title, id, group ->
+                    navController.navigate(
+                        Routes.player(
+                            url = url,
+                            title = title,
+                            contentId = id,
+                            contentType = "LIVE",
+                            group = group.orEmpty()
+                        )
+                    )
                 }
             )
         }

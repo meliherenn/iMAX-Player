@@ -2,17 +2,12 @@ package com.imax.player.ui.details
 
 import android.content.Intent
 import android.net.Uri
-import androidx.compose.animation.*
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -49,6 +44,11 @@ import com.imax.player.core.model.*
 import com.imax.player.data.repository.ContentRepository
 import com.imax.player.metadata.MetadataResult
 import com.imax.player.ui.components.*
+import com.imax.player.ui.components.a2.A2ActionButton
+import com.imax.player.ui.components.a2.A2ActionVariant
+import com.imax.player.ui.components.a2.A2IconButton
+import com.imax.player.ui.components.a2.A2StatusSurface
+import com.imax.player.ui.components.a2.A2StatusType
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -379,100 +379,183 @@ private fun TvDetailContent(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        // Backdrop
-        if (hasBackdrop) {
-            PosterImage(
-                url = backdropUrl,
-                contentDescription = title,
-                contentScale = ContentScale.Crop,
-                onError = onArtworkError,
-                modifier = Modifier.fillMaxWidth().height(400.dp)
-            )
-            Box(modifier = Modifier.fillMaxWidth().height(400.dp)
-                .background(Brush.verticalGradient(listOf(ImaxColors.OverlayDark, ImaxColors.Background))))
-        }
-
-        Column(modifier = Modifier.fillMaxSize().verticalScroll(scrollState).padding(dimens.screenPadding)) {
-            // Back button
-            TvDetailBackButton(
-                onBack = onBack,
-                focusRequester = backFocusRequester
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Row(modifier = Modifier.fillMaxWidth()) {
-                PosterImage(
-                    url = posterUrl,
-                    contentDescription = title,
-                    onError = onArtworkError,
-                    modifier = Modifier.width(dimens.posterWidth).aspectRatio(2f / 3f).clip(RoundedCornerShape(16.dp))
-                )
-                Spacer(modifier = Modifier.width(24.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(title, style = MaterialTheme.typography.displaySmall, color = ImaxColors.TextPrimary)
-                    Spacer(modifier = Modifier.height(8.dp))
-                    DetailMetaRow(year, rating, genre, movie?.duration ?: series?.episodeCount?.takeIf { it > 0 } ?: 0)
-                    
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(scrollState)
+            .padding(dimens.screenPadding)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(if (series != null) 550.dp else 650.dp),
+            shape = RoundedCornerShape(16.dp),
+            color = ImaxColors.Surface,
+            border = BorderStroke(1.dp, ImaxColors.CardBorder)
+        ) {
+            Row(
+                modifier = Modifier.padding(28.dp),
+                horizontalArrangement = Arrangement.spacedBy(40.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .width(if (series != null) 720.dp else 700.dp)
+                        .fillMaxHeight()
+                ) {
+                    TvDetailBackButton(
+                        onBack = onBack,
+                        focusRequester = backFocusRequester
+                    )
+                    Spacer(modifier = Modifier.height(18.dp))
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.displaySmall,
+                        color = ImaxColors.TextPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    DetailMetaRow(
+                        year = year,
+                        rating = rating,
+                        genre = genre,
+                        runtime = movie?.duration ?: series?.episodeCount?.takeIf { it > 0 } ?: 0
+                    )
                     if (plot.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(plot, style = MaterialTheme.typography.bodyLarge, color = ImaxColors.TextSecondary, maxLines = 6, overflow = TextOverflow.Ellipsis)
+                        Spacer(modifier = Modifier.height(18.dp))
+                        Text(
+                            text = plot,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = ImaxColors.TextSecondary,
+                            maxLines = if (series != null) 4 else 6,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     } else if (state.isEnrichingMetadata) {
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(stringResource(R.string.loading_details), style = MaterialTheme.typography.bodyMedium, color = ImaxColors.TextTertiary)
+                        Spacer(modifier = Modifier.height(18.dp))
+                        Text(
+                            text = stringResource(R.string.loading_details),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = ImaxColors.TextTertiary
+                        )
                     }
-
-                    // Metadata loading indicator
-                    if (state.isEnrichingMetadata) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = ImaxColors.TextTertiary)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.loading_details), style = MaterialTheme.typography.bodySmall, color = ImaxColors.TextTertiary)
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(16.dp))
+                    MetadataLoadingIndicator(state.isEnrichingMetadata)
+                    Spacer(modifier = Modifier.height(20.dp))
                     DetailActionButtons(state, viewModel, onPlay, isTv = true)
-                    if (cast.isNotBlank()) { Spacer(modifier = Modifier.height(12.dp)); DetailInfoSection(stringResource(R.string.cast), cast) }
-                    if (director.isNotBlank()) { Spacer(modifier = Modifier.height(8.dp)); DetailInfoSection(stringResource(R.string.director), director) }
+                    if (cast.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(16.dp))
+                        DetailInfoSection(stringResource(R.string.cast), cast)
+                    }
+                    if (director.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        DetailInfoSection(stringResource(R.string.director), director)
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(ImaxColors.SurfaceElevated)
+                ) {
+                    PosterImage(
+                        url = if (hasBackdrop) backdropUrl else posterUrl,
+                        contentDescription = title,
+                        contentScale = ContentScale.Crop,
+                        onError = onArtworkError,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(
+                                        ImaxColors.Surface.copy(alpha = 0.34f),
+                                        Color.Transparent
+                                    )
+                                )
+                            )
+                    )
                 }
             }
+        }
 
-            // Episodes section for series
-            if (series != null) {
-                Spacer(modifier = Modifier.height(24.dp))
-                HorizontalDivider(color = ImaxColors.DividerColor)
-                Spacer(modifier = Modifier.height(16.dp))
+        if (series != null) {
+            Spacer(modifier = Modifier.height(20.dp))
+            Text(
+                text = stringResource(R.string.episodes),
+                style = MaterialTheme.typography.headlineMedium,
+                color = ImaxColors.TextPrimary
+            )
+            Spacer(modifier = Modifier.height(12.dp))
 
-                if (state.isLoadingEpisodes) {
+            when {
+                state.isLoadingEpisodes -> {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = ImaxColors.Primary)
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(24.dp),
+                            strokeWidth = 2.dp,
+                            color = ImaxColors.Primary
+                        )
                         Spacer(modifier = Modifier.width(12.dp))
-                        Text(stringResource(R.string.loading_episodes), style = MaterialTheme.typography.bodyMedium, color = ImaxColors.TextSecondary)
+                        Text(
+                            text = stringResource(R.string.loading_episodes),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = ImaxColors.TextSecondary
+                        )
                     }
-                } else if (state.seasons.isNotEmpty()) {
+                }
+
+                state.seasons.isNotEmpty() -> {
                     SeasonSelector(
                         seasons = state.seasons,
                         selected = state.selectedSeason,
                         isTv = true
                     ) { viewModel.selectSeason(it) }
-                    Spacer(modifier = Modifier.height(12.dp))
-                    state.episodes.forEach { ep ->
-                        EpisodeRow(ep, true) { onPlay(ep.streamUrl, "${series.name} S${ep.seasonNumber}E${ep.episodeNumber}", ep.id, "SERIES", ep.lastPosition) }
-                    }
-                } else {
-                    Column {
-                        Text(state.episodeError ?: stringResource(R.string.no_episodes_available),
-                            style = MaterialTheme.typography.bodyMedium, color = ImaxColors.TextTertiary)
-                        if (state.episodeError != null) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            OutlinedButton(onClick = { viewModel.retryEpisodes() }) { Text(stringResource(R.string.retry)) }
+                    Spacer(modifier = Modifier.height(16.dp))
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(20.dp),
+                        contentPadding = PaddingValues(vertical = 8.dp)
+                    ) {
+                        items(state.episodes, key = { it.id }) { episode ->
+                            TvEpisodeRow(
+                                episode = episode,
+                                modifier = Modifier
+                                    .width(520.dp)
+                                    .heightIn(min = 184.dp),
+                                onPlay = {
+                                    onPlay(
+                                        episode.streamUrl,
+                                        "${series.name} S${episode.seasonNumber}E${episode.episodeNumber}",
+                                        episode.id,
+                                        "SERIES",
+                                        episode.lastPosition
+                                    )
+                                }
+                            )
                         }
                     }
                 }
+
+                else -> {
+                    Text(
+                        text = state.episodeError ?: stringResource(R.string.no_episodes_available),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ImaxColors.TextTertiary
+                    )
+                    if (state.episodeError != null) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        A2ActionButton(
+                            text = stringResource(R.string.retry),
+                            onClick = viewModel::retryEpisodes,
+                            variant = A2ActionVariant.Secondary
+                        )
+                    }
+                }
             }
-            Spacer(modifier = Modifier.height(32.dp))
         }
+        Spacer(modifier = Modifier.height(32.dp))
     }
 }
 
@@ -490,18 +573,14 @@ private fun TvDetailLoadingState(onBack: () -> Unit) {
             onBack = onBack,
             focusRequester = backFocusRequester
         )
-        Column(
-            modifier = Modifier.align(Alignment.Center),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            CircularProgressIndicator(color = ImaxColors.Primary)
-            Text(
-                text = stringResource(R.string.loading),
-                style = MaterialTheme.typography.titleLarge,
-                color = ImaxColors.TextPrimary
-            )
-        }
+        A2StatusSurface(
+            type = A2StatusType.Loading,
+            title = stringResource(R.string.loading),
+            message = stringResource(R.string.loading_details),
+            modifier = Modifier
+                .align(Alignment.Center)
+                .widthIn(max = 640.dp)
+        )
     }
 }
 
@@ -519,23 +598,14 @@ private fun TvDetailUnavailableState(onBack: () -> Unit) {
             onBack = onBack,
             focusRequester = backFocusRequester
         )
-        Column(
-            modifier = Modifier.align(Alignment.Center),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Filled.ErrorOutline,
-                contentDescription = null,
-                tint = ImaxColors.Error,
-                modifier = Modifier.size(48.dp)
-            )
-            Text(
-                text = stringResource(R.string.no_content),
-                style = MaterialTheme.typography.titleLarge,
-                color = ImaxColors.TextPrimary
-            )
-        }
+        A2StatusSurface(
+            type = A2StatusType.Empty,
+            title = stringResource(R.string.no_content),
+            message = stringResource(R.string.no_content),
+            modifier = Modifier
+                .align(Alignment.Center)
+                .widthIn(max = 640.dp)
+        )
     }
 }
 
@@ -545,35 +615,14 @@ private fun TvDetailBackButton(
     focusRequester: FocusRequester,
     modifier: Modifier = Modifier
 ) {
-    var isFocused by remember { mutableStateOf(false) }
-    val shape = CircleShape
-
-    IconButton(
+    A2IconButton(
+        icon = Icons.AutoMirrored.Filled.ArrowBack,
+        contentDescription = stringResource(R.string.player_back),
         onClick = onBack,
         modifier = modifier
-            .focusRequester(focusRequester)
-            .graphicsLayer {
-                scaleX = if (isFocused) 1.12f else 1f
-                scaleY = if (isFocused) 1.12f else 1f
-                shadowElevation = if (isFocused) 16.dp.toPx() else 0f
-                this.shape = shape
-                clip = false
-            }
-            .clip(shape)
-            .background(if (isFocused) ImaxColors.SurfaceElevated else ImaxColors.Surface.copy(alpha = 0.76f))
-            .border(
-                width = if (isFocused) 3.dp else 1.dp,
-                color = if (isFocused) ImaxColors.FocusBorder else ImaxColors.CardBorder,
-                shape = shape
-            )
-            .onFocusChanged { isFocused = it.isFocused }
-    ) {
-        Icon(
-            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-            contentDescription = "Back",
-            tint = if (isFocused) Color.White else ImaxColors.TextPrimary
-        )
-    }
+            .focusRequester(focusRequester),
+        variant = A2ActionVariant.Secondary
+    )
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -638,12 +687,15 @@ private fun MobileDetailContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = ImaxColors.TextPrimary)
-                }
+                A2IconButton(
+                    icon = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = stringResource(R.string.player_back),
+                    onClick = onBack,
+                    variant = A2ActionVariant.Ghost
+                )
             }
 
             if (isLandscape) {
@@ -809,7 +861,11 @@ private fun MobileDetailContent(
                             style = MaterialTheme.typography.bodyMedium, color = ImaxColors.TextTertiary)
                         if (state.episodeError != null) {
                             Spacer(modifier = Modifier.height(8.dp))
-                            OutlinedButton(onClick = { viewModel.retryEpisodes() }) { Text(stringResource(R.string.retry)) }
+                            A2ActionButton(
+                                text = stringResource(R.string.retry),
+                                onClick = viewModel::retryEpisodes,
+                                variant = A2ActionVariant.Secondary
+                            )
                         }
                     }
                 }
@@ -840,7 +896,11 @@ private fun ExpandableOverview(text: String, modifier: Modifier = Modifier) {
         if (text.length > 200) {
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = if (expanded) "Daralt ▲" else "Devamını Göster ▼",
+                text = if (expanded) {
+                    stringResource(R.string.a2_overview_collapse)
+                } else {
+                    stringResource(R.string.a2_overview_expand)
+                },
                 style = MaterialTheme.typography.labelMedium,
                 color = ImaxColors.Primary,
                 modifier = Modifier.clickable { expanded = !expanded }
@@ -1026,16 +1086,15 @@ private fun DetailActionButtons(
 
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         if (movie != null) {
-            GradientButton(
+            A2ActionButton(
                 text = if (movie.lastPosition > 0) stringResource(R.string.action_resume) else stringResource(R.string.action_play),
                 icon = Icons.Filled.PlayArrow,
                 enabled = hasMoviePlayback,
-                isTv = isTv,
-                focusRequester = if (isTv) primaryActionFocusRequester else null,
+                modifier = if (isTv) Modifier.focusRequester(primaryActionFocusRequester) else Modifier,
                 onClick = { onPlay(movie.streamUrl, movie.name, movie.id, "MOVIE", movie.lastPosition) }
             )
         } else if (series != null) {
-            GradientButton(
+            A2ActionButton(
                 text = when {
                     (resumeEpisode?.lastPosition ?: 0L) > 0L -> stringResource(
                         R.string.action_resume_episode,
@@ -1052,10 +1111,10 @@ private fun DetailActionButtons(
                 },
                 icon = Icons.Filled.PlayArrow,
                 enabled = hasSeriesPlayback,
-                isTv = isTv,
-                focusRequester = if (isTv) primaryActionFocusRequester else null,
+                loading = state.isLoadingEpisodes,
+                modifier = if (isTv) Modifier.focusRequester(primaryActionFocusRequester) else Modifier,
                 onClick = {
-                    val playableEpisode = resumeEpisode ?: return@GradientButton
+                    val playableEpisode = resumeEpisode ?: return@A2ActionButton
                     onPlay(
                         playableEpisode.streamUrl,
                         "${series.name} S${playableEpisode.seasonNumber}E${playableEpisode.episodeNumber}",
@@ -1068,7 +1127,7 @@ private fun DetailActionButtons(
 
             val nextEpisode = state.nextEpisode
             if (nextEpisode != null) {
-                ImaxOutlinedButton(
+                A2ActionButton(
                     onClick = {
                         onPlay(
                             nextEpisode.streamUrl,
@@ -1080,34 +1139,32 @@ private fun DetailActionButtons(
                     },
                     text = stringResource(R.string.next_episode),
                     icon = Icons.Filled.SkipNext,
-                    isTv = isTv
+                    variant = A2ActionVariant.Secondary
                 )
             }
         }
 
         // Favorite button
-        IconButton(onClick = { viewModel.toggleFavorite() }) {
-            Icon(
-                imageVector = if (state.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                contentDescription = stringResource(if (state.isFavorite) R.string.remove_from_favorites else R.string.add_to_favorites),
-                tint = if (state.isFavorite) ImaxColors.Primary else ImaxColors.TextSecondary
-            )
-        }
+        A2IconButton(
+            icon = if (state.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+            contentDescription = stringResource(
+                if (state.isFavorite) R.string.remove_from_favorites else R.string.add_to_favorites
+            ),
+            selected = state.isFavorite,
+            onClick = { viewModel.toggleFavorite() }
+        )
 
         // Trailer button (when available)
         if (trailerUrl.isNotBlank()) {
-            IconButton(
+            A2IconButton(
+                icon = Icons.Filled.PlayCircle,
+                contentDescription = stringResource(R.string.a2_trailer),
                 onClick = {
                     val intent = Intent(Intent.ACTION_VIEW, Uri.parse(trailerUrl))
                     context.startActivity(intent)
-                }
-            ) {
-                Icon(
-                    Icons.Filled.PlayCircle,
-                    contentDescription = "Fragman",
-                    tint = ImaxColors.TextSecondary
-                )
-            }
+                },
+                variant = A2ActionVariant.Ghost
+            )
         }
     }
 }
@@ -1149,14 +1206,11 @@ private fun SeasonSelector(
                     onClick = { onSelect(season) }
                 )
             } else {
-                FilterChip(
-                    selected = season == selected,
+                A2ActionButton(
+                    text = stringResource(R.string.season_format, season),
                     onClick = { onSelect(season) },
-                    label = { Text(stringResource(R.string.season_format, season)) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = ImaxColors.Primary.copy(alpha = 0.2f),
-                        selectedLabelColor = ImaxColors.Primary
-                    )
+                    variant = A2ActionVariant.Ghost,
+                    selected = season == selected
                 )
             }
         }
@@ -1210,8 +1264,12 @@ private fun EpisodeRow(
         }
         if (episode.lastPosition > 0) {
             Spacer(modifier = Modifier.width(8.dp))
-            Surface(shape = RoundedCornerShape(4.dp), color = ImaxColors.Primary.copy(alpha = 0.2f)) {
-                Text(stringResource(R.string.action_resume), style = MaterialTheme.typography.labelSmall, color = ImaxColors.Primary,
+            Surface(
+                shape = RoundedCornerShape(4.dp),
+                color = ImaxColors.SurfaceSelected,
+                border = BorderStroke(1.dp, ImaxColors.SelectedBorder)
+            ) {
+                Text(stringResource(R.string.action_resume), style = MaterialTheme.typography.labelSmall, color = ImaxColors.Secondary,
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
             }
         }
@@ -1226,154 +1284,46 @@ private fun TvSeasonChip(
     isSelected: Boolean,
     onClick: () -> Unit
 ) {
-    val interactionSource = remember(season) { MutableInteractionSource() }
-    val isFocused by interactionSource.collectIsFocusedAsState()
-    val chipShape = RoundedCornerShape(18.dp)
-    val focusState = rememberTvFocusVisualState(
-        isFocused = isFocused,
-        isSelected = isSelected,
-        defaultSurface = ImaxColors.CardBackground,
-        selectedSurface = Color(0xFF2F2018),
-        focusedSurface = Color(0xFF804A2B),
-        selectedFocusedSurface = Color(0xFFA96036),
-        defaultContentColor = ImaxColors.TextSecondary,
-        defaultSecondaryContentColor = ImaxColors.TextSecondary,
-        selectedContentColor = Color(0xFFFFDEC8),
-        focusedContentColor = Color(0xFFFFFBF8),
-        selectedFocusedContentColor = Color.White,
-        selectedBorderColor = Color(0xFF8F6B55),
-        focusedBorderColor = Color(0xFFFFD8A1),
-        selectedFocusedBorderColor = Color(0xFFFFE6C6),
-        selectedAccentColor = Color(0xFFD8A078),
-        focusedAccentColor = Color(0xFFFFDFA5),
-        selectedFocusedAccentColor = Color(0xFFFFE9CA)
+    A2ActionButton(
+        text = stringResource(R.string.season_format, season),
+        onClick = onClick,
+        variant = A2ActionVariant.Ghost,
+        selected = isSelected
     )
-    val effectiveScale by animateFloatAsState(
-        targetValue = when {
-            isFocused && isSelected -> 1.10f
-            isFocused -> 1.08f
-            isSelected -> 1.02f
-            else -> 1f
-        },
-        animationSpec = tween(180),
-        label = "tvSeasonChipScale"
-    )
-
-    Row(
-        modifier = Modifier
-            .graphicsLayer {
-                scaleX = effectiveScale
-                scaleY = effectiveScale
-                this.shape = chipShape
-                clip = false
-                shadowElevation = focusState.shadowElevation.toPx()
-            }
-            .clip(chipShape)
-            .background(focusState.backgroundColor)
-            .border(focusState.borderWidth, focusState.borderColor, chipShape)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick
-            )
-            .padding(horizontal = 18.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .width(focusState.accentWidth)
-                .height(28.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(focusState.accentColor)
-        )
-        Spacer(modifier = Modifier.width(if (focusState.accentWidth > 0.dp) 12.dp else 0.dp))
-        Text(
-            text = stringResource(R.string.season_format, season),
-            style = MaterialTheme.typography.titleMedium,
-            color = focusState.contentColor,
-            fontWeight = when {
-                isFocused && isSelected -> FontWeight.ExtraBold
-                isFocused -> FontWeight.Bold
-                isSelected -> FontWeight.SemiBold
-                else -> FontWeight.Medium
-            }
-        )
-    }
 }
 
 @Composable
 private fun TvEpisodeRow(
     episode: Episode,
+    modifier: Modifier = Modifier,
     onPlay: () -> Unit
 ) {
     val interactionSource = remember(episode.id, episode.episodeNumber, episode.lastPosition) { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
-    val dimens = LocalImaxDimens.current
     val episodeShape = RoundedCornerShape(20.dp)
     val focusState = rememberTvFocusVisualState(
         isFocused = isFocused,
         isSelected = episode.lastPosition > 0L,
         defaultSurface = ImaxColors.CardBackground,
-        selectedSurface = Color(0xFF241D1A),
-        focusedSurface = Color(0xFF684131),
-        selectedFocusedSurface = Color(0xFF8D563C),
-        defaultContentColor = ImaxColors.TextPrimary,
-        defaultSecondaryContentColor = ImaxColors.TextSecondary,
-        selectedContentColor = Color(0xFFFFE3CF),
-        focusedContentColor = Color(0xFFFFF9F5),
-        selectedFocusedContentColor = Color.White,
-        selectedBorderColor = Color(0xFF91725F),
-        focusedBorderColor = Color(0xFFFFD59B),
-        selectedFocusedBorderColor = Color(0xFFFFE7C8),
-        selectedAccentColor = Color(0xFFD99D73),
-        focusedAccentColor = Color(0xFFFFDEA1),
-        selectedFocusedAccentColor = Color(0xFFFFE9CC)
-    )
-    val effectiveScale by animateFloatAsState(
-        targetValue = when {
-            isFocused && episode.lastPosition > 0L -> 1.10f
-            isFocused -> 1.08f
-            episode.lastPosition > 0L -> 1.02f
-            else -> 1f
-        },
-        animationSpec = tween(180),
-        label = "tvEpisodeRowScale"
-    )
-    val effectiveBorderWidth by animateDpAsState(
-        targetValue = when {
-            isFocused && episode.lastPosition > 0L -> 4.5.dp
-            isFocused -> 3.5.dp
-            episode.lastPosition > 0L -> 1.5.dp
-            else -> 0.dp
-        },
-        animationSpec = tween(180),
-        label = "tvEpisodeRowBorderWidth"
-    )
-    val trailingGlowColor by animateColorAsState(
-        targetValue = when {
-            isFocused && episode.lastPosition > 0L -> Color(0x60FFE9CC)
-            isFocused -> Color(0x46FFD59B)
-            episode.lastPosition > 0L -> Color(0x20D99D73)
-            else -> Color.Transparent
-        },
-        animationSpec = tween(180),
-        label = "tvEpisodeRowTrailingGlow"
+        selectedSurface = ImaxColors.SurfaceSelected,
+        focusedSurface = ImaxColors.SurfaceFocus,
+        selectedFocusedSurface = ImaxColors.SurfaceFocus
     )
 
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = dimens.screenPadding, vertical = 5.dp)
+            .padding(vertical = 5.dp)
             .graphicsLayer {
-                scaleX = effectiveScale
-                scaleY = effectiveScale
+                scaleX = focusState.scale
+                scaleY = focusState.scale
                 this.shape = episodeShape
                 clip = false
                 shadowElevation = focusState.shadowElevation.toPx()
             }
             .clip(episodeShape)
             .background(focusState.backgroundColor)
-            .border(effectiveBorderWidth, focusState.borderColor, episodeShape)
+            .border(focusState.borderWidth, focusState.borderColor, episodeShape)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -1453,14 +1403,14 @@ private fun TvEpisodeRow(
                 modifier = Modifier.size(26.dp)
             )
         }
-        if (trailingGlowColor != Color.Transparent) {
+        if (focusState.glowColor != Color.Transparent) {
             Spacer(modifier = Modifier.width(12.dp))
             Box(
                 modifier = Modifier
                     .width(10.dp)
                     .height(42.dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .background(trailingGlowColor)
+                    .background(focusState.glowColor)
             )
         }
     }

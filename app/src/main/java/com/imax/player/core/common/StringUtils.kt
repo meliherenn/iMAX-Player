@@ -47,6 +47,13 @@ object StringUtils {
 
         var clean = title
 
+        // Provider catalogs commonly prepend locale/content buckets. Remove only tokens that
+        // are followed by an explicit separator so real titles such as "Tron" stay intact.
+        clean = clean.replace(
+            Regex("(?i)^\\s*(?:(?:TR|EN|ENG|DE|FR|ES|IT|AR|NL|VOD|F[İI]LM|MOVIE|S[İI]NEMA)\\s*[:|/\\-]\\s*)+"),
+            ""
+        )
+
         // 1. Remove common file extensions and tags
         clean = clean.replace(Regex("(?i)\\.(mkv|mp4|avi|srt|sub)\\b"), "")
 
@@ -65,6 +72,7 @@ object StringUtils {
 
         // 6. Remove year in parentheses or brackets (but save for later use)
         clean = clean.replace(Regex("\\(\\d{4}\\)|\\[\\d{4}\\]"), "")
+        clean = clean.replace(Regex("\\b(19|20)\\d{2}\\b"), "")
 
         // 7. Remove content commonly inside brackets or parentheses that is noise
         // e.g. [TR-EN], (ProviderName) — but be careful not to remove meaningful parenthetical names
@@ -75,7 +83,7 @@ object StringUtils {
         // 8. Normalize quote/separator punctuation so provider titles still match TMDB titles.
         // Example: "Doctor Who" Joy to the World -> Doctor Who Joy to the World
         clean = clean.replace(Regex("[\"“”]"), "")
-        clean = clean.replace(Regex("[-_.:|/\\\\]+"), " ")
+        clean = clean.replace(Regex("[-+_.:|/\\\\]+"), " ")
 
         // 9. Remove multiple spaces and trim
         val result = clean.trim().replace(Regex("\\s+"), " ")

@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -18,7 +19,6 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
@@ -30,6 +30,10 @@ import com.imax.player.core.model.Movie
 import com.imax.player.data.repository.ContentRepository
 import com.imax.player.data.repository.PlaylistRepository
 import com.imax.player.ui.components.*
+import com.imax.player.ui.components.a2.A2ContentCard
+import com.imax.player.ui.components.a2.A2ContentCardKind
+import com.imax.player.ui.components.a2.A2Badge
+import com.imax.player.ui.components.a2.A2BadgeTone
 import com.imax.player.ui.navigation.Routes
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.*
@@ -110,7 +114,12 @@ fun MoviesScreen(
         }
     } else {
         if (state.isLoading) LoadingScreen()
-        else MobileMoviesContent(state, viewModel, onMovieClick)
+        else MobileMoviesContent(
+            state = state,
+            viewModel = viewModel,
+            onMovieClick = onMovieClick,
+            onSearch = { onNavigate(Routes.SEARCH) }
+        )
     }
 }
 
@@ -179,29 +188,39 @@ private fun TvMoviesContent(
             }
         }
 
-        if (displayMovies.isEmpty()) {
-            EmptyScreen(message = stringResource(R.string.no_content))
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(dimens.gridColumns),
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .padding(top = 18.dp, end = 20.dp, bottom = 18.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(dimens.cardSpacing),
-                verticalArrangement = Arrangement.spacedBy(dimens.cardSpacing)
-            ) {
-                items(displayMovies, key = { it.id }) { movie ->
-                    ContentPosterCard(
-                        title = movie.name,
-                        posterUrl = movie.posterUrl,
-                        rating = movie.rating,
-                        year = movie.year,
-                        isTv = true,
-                        onPosterError = { viewModel.repairArtwork(movie.id) },
-                        onClick = { onMovieClick(movie.id) }
-                    )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .padding(start = 32.dp, top = 36.dp, end = 48.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.movies),
+                style = MaterialTheme.typography.headlineLarge,
+                color = ImaxColors.TextPrimary
+            )
+            Spacer(modifier = Modifier.height(36.dp))
+
+            if (displayMovies.isEmpty()) {
+                EmptyScreen(message = stringResource(R.string.no_content))
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(dimens.gridColumns),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 32.dp),
+                    horizontalArrangement = Arrangement.spacedBy(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(24.dp)
+                ) {
+                    items(displayMovies, key = { it.id }) { movie ->
+                        MoviePosterCard(
+                            movie = movie,
+                            modifier = Modifier
+                                .width(250.dp)
+                                .height(403.dp),
+                            onPosterError = { viewModel.repairArtwork(movie.id) },
+                            onClick = { onMovieClick(movie.id) }
+                        )
+                    }
                 }
             }
         }
@@ -220,11 +239,10 @@ private fun FocusRequester.requestFocusSafely() {
 private fun MobileMoviesContent(
     state: MoviesState,
     viewModel: MoviesViewModel,
-    onMovieClick: (Long) -> Unit
+    onMovieClick: (Long) -> Unit,
+    onSearch: () -> Unit
 ) {
     val dimens = LocalImaxDimens.current
-    val config = LocalConfiguration.current
-    val columns = if (config.screenWidthDp > 600) 4 else if (config.screenWidthDp > 400) 3 else 2
     var showCategorySheet by remember { mutableStateOf(false) }
     var recentCategories by remember { mutableStateOf(listOf<String>()) }
     var pinnedCategories by remember { mutableStateOf(listOf<String>()) }
@@ -235,10 +253,13 @@ private fun MobileMoviesContent(
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(top = dimens.screenPadding)) {
-        Text(
-            stringResource(R.string.movies),
-            style = MaterialTheme.typography.headlineMedium,
-            color = ImaxColors.TextPrimary,
+        MobileCatalogHeader(
+            title = stringResource(R.string.movies),
+            count = state.movies.count {
+                state.selectedCategory == null || it.categoryName == state.selectedCategory
+            },
+            selectedCategory = state.selectedCategory,
+            onSearch = onSearch,
             modifier = Modifier.padding(horizontal = dimens.screenPadding)
         )
         Spacer(modifier = Modifier.height(12.dp))
@@ -267,19 +288,16 @@ private fun MobileMoviesContent(
             EmptyScreen(message = stringResource(R.string.no_content))
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Fixed(columns),
+                columns = GridCells.Fixed(dimens.gridColumns),
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = dimens.screenPadding, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(dimens.cardSpacing),
                 verticalArrangement = Arrangement.spacedBy(dimens.cardSpacing)
             ) {
                 items(displayMovies, key = { it.id }) { movie ->
-                    ContentPosterCard(
-                        title = movie.name,
-                        posterUrl = movie.posterUrl,
-                        rating = movie.rating,
-                        year = movie.year,
-                        isTv = false,
+                    MoviePosterCard(
+                        movie = movie,
+                        modifier = Modifier.fillMaxWidth(),
                         onPosterError = { viewModel.repairArtwork(movie.id) },
                         onClick = { onMovieClick(movie.id) }
                     )
@@ -305,6 +323,82 @@ private fun MobileMoviesContent(
         onDismiss = { showCategorySheet = false },
         onTogglePin = { cat ->
             pinnedCategories = if (cat in pinnedCategories) pinnedCategories - cat else pinnedCategories + cat
+        }
+    )
+}
+
+@Composable
+private fun MobileCatalogHeader(
+    title: String,
+    count: Int,
+    selectedCategory: String?,
+    onSearch: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.headlineMedium,
+                color = ImaxColors.TextPrimary
+            )
+            Text(
+                text = selectedCategory?.let { "$it • ${stringResource(R.string.catalog_item_count, count)}" }
+                    ?: stringResource(R.string.catalog_item_count, count),
+                style = MaterialTheme.typography.bodySmall,
+                color = ImaxColors.TextSecondary,
+                maxLines = 1
+            )
+        }
+        A2Badge(
+            text = count.toString(),
+            tone = A2BadgeTone.Selected,
+            contentDescription = stringResource(R.string.catalog_item_count, count)
+        )
+        Spacer(Modifier.width(8.dp))
+        FilledTonalIconButton(
+            onClick = onSearch,
+            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                containerColor = ImaxColors.SurfaceElevated,
+                contentColor = ImaxColors.TextPrimary
+            )
+        ) {
+            Icon(Icons.Filled.Search, contentDescription = stringResource(R.string.search))
+        }
+    }
+}
+
+@Composable
+private fun MoviePosterCard(
+    movie: Movie,
+    modifier: Modifier = Modifier,
+    onPosterError: () -> Unit,
+    onClick: () -> Unit
+) {
+    val metadata = remember(movie.year, movie.rating) {
+        buildList {
+            if (movie.year > 0) add(movie.year.toString())
+            if (movie.rating > 0.0) add(String.format(java.util.Locale.US, "%.1f", movie.rating))
+        }.joinToString(" • ").takeIf { it.isNotBlank() }
+    }
+
+    A2ContentCard(
+        kind = A2ContentCardKind.Movie,
+        title = movie.name,
+        metadata = metadata,
+        contentDescription = movie.name,
+        onClick = onClick,
+        modifier = modifier,
+        artwork = {
+            PosterImage(
+                url = movie.posterUrl,
+                contentDescription = movie.name,
+                onError = onPosterError,
+                modifier = Modifier.matchParentSize()
+            )
         }
     )
 }

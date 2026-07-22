@@ -1,7 +1,9 @@
 # Manual QA checklist
 
-These checks require an Android phone, Android TV/emulator, or installed release artifact. They were
-not executed in the repository-only hardening environment.
+These checks require an Android phone, Android TV/emulator, or installed release artifact. Critical
+phone and TV flows were exercised on connected emulators for the 1.2.0 release candidate on
+2026-07-22; the complete matrix remains the certification checklist for additional devices and API
+levels.
 
 Use synthetic, owned, or otherwise authorized test playlists and streams. Never attach production
 credentials to bug reports or screenshots.

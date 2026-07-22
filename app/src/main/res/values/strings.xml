@@ -14,6 +14,7 @@
     <string name="edit">Düzenle</string>
     <string name="home">Ana Sayfa</string>
     <string name="search">Ara</string>
+    <string name="catalog_item_count">%1$d içerik</string>
     <string name="live_tv">Canlı TV</string>
     <string name="movies">Filmler</string>
     <string name="series">Diziler</string>
@@ -65,6 +66,11 @@
     <string name="player_exit">Çık</string>
     <string name="player_close">Kapat</string>
     <string name="player_back">Geri</string>
+    <string name="player_go_live">Canlıya dön</string>
+    <string name="player_options">Seçenekler</string>
+    <string name="player_lock_screen">Ekranı kilitle</string>
+    <string name="player_lock_screen_description">Dokunmatik kontrolleri kilitler</string>
+    <string name="player_unlock_screen">Kilidi aç</string>
     <string name="player_content_live">CANLI</string>
     <string name="player_content_movie">FİLM</string>
     <string name="player_content_series">DİZİ</string>
@@ -75,6 +81,9 @@
     <string name="player_playing_feedback">Oynatılıyor</string>
     <string name="player_paused_feedback">Duraklatıldı</string>
     <string name="player_sleep_timer">Uyku Zamanlayıcısı</string>
+    <string name="player_cancel_sleep_timer">Zamanlayıcıyı iptal et</string>
+    <string name="player_retry_now">Şimdi dene</string>
+    <string name="player_switching_channel">Kanal değiştiriliyor</string>
     <string name="player_sleep_timer_badge">Zamanlayıcı • %1$s</string>
     <string name="player_sleep_timer_remaining">Kalan: %1$s</string>
     <string name="player_minutes">%1$d dakika</string>
@@ -92,6 +101,9 @@
     <string name="player_quality_data_saver">Veri Tasarrufu</string>
     <string name="player_quality_policy">Kalite politikası</string>
     <string name="player_not_available">Kullanılamıyor</string>
+    <string name="player_not_active">Etkin değil</string>
+    <string name="player_default_track">Varsayılan</string>
+    <string name="player_subtitles_off">Kapalı</string>
     <string name="player_retry_description">Yayını mevcut konumdan yeniden başlat</string>
     <string name="player_info_engine">Oynatıcı</string>
     <string name="player_info_playback">Oynatma</string>
@@ -100,6 +112,9 @@
     <string name="player_info_bitrate">Bit hızı</string>
     <string name="player_info_codec">Kodek</string>
     <string name="player_info_fps">Kare hızı</string>
+    <string name="player_info_video_size">Video boyutu</string>
+    <string name="player_info_adaptive">Uyarlanabilir yayın</string>
+    <string name="player_info_request_headers">İstek başlıkları</string>
     <string name="player_info_network_speed">Ağ aktarım hızı</string>
     <string name="player_network_speed_badge">AĞ %1$s</string>
     <string name="player_info_buffer">Arabellek</string>
@@ -110,6 +125,8 @@
     <string name="player_recovery_in_progress">Devam ediyor</string>
     <string name="player_recovery_vlc_used">VLC yedeği kullanıldı</string>
     <string name="player_recovery_not_used">Kullanılmadı</string>
+    <string name="player_available_resolutions">Kullanılabilir çözünürlükler</string>
+    <string name="player_none">Yok</string>
     <string name="player_state_idle">Hazır</string>
     <string name="player_state_buffering">Yükleniyor</string>
     <string name="player_state_playing">Oynatılıyor</string>
@@ -264,4 +281,12 @@
     <string name="epg_current_program_format">Şu an: %1$s</string>
     <string name="epg_progress_percent_format">%1$s - %2$s • %3$d%% bitti</string>
     <string name="channel_number_hint">Kanal No</string>
+    <string name="category_search_hint">Kategorilerde ara…</string>
+    <string name="category_no_matches">“%1$s” aramasıyla eşleşen kategori yok</string>
+    <string name="action_clear_filter">Filtreyi Temizle</string>
+    <string name="action_clear_search">Aramayı Temizle</string>
+    <plurals name="category_count">
+        <item quantity="one">%1$d kategori</item>
+        <item quantity="other">%1$d kategori</item>
+    </plurals>
 </resources>

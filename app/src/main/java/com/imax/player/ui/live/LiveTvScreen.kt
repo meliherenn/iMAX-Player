@@ -3,7 +3,6 @@ package com.imax.player.ui.live
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -23,8 +22,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -37,6 +34,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.imax.player.core.designsystem.theme.ImaxColors
 import com.imax.player.core.designsystem.theme.LocalImaxDimens
+import com.imax.player.core.designsystem.theme.A2Motion
+import com.imax.player.core.designsystem.theme.A2Shape
 import com.imax.player.core.model.Channel
 import com.imax.player.data.repository.ContentRepository
 import com.imax.player.data.repository.PlaylistRepository
@@ -197,6 +196,7 @@ private fun TvLiveTvContent(
     viewModel: LiveTvViewModel,
     onPlayChannel: (String, String, Long, String?) -> Unit
 ) {
+    val dimens = LocalImaxDimens.current
     val allCategoryLabel = stringResource(R.string.category_all)
     val displayCategories = remember(state.groups, allCategoryLabel) {
         listOf(
@@ -215,10 +215,16 @@ private fun TvLiveTvContent(
     }
     val initialCategoryFocusRequester = remember { FocusRequester() }
     var hasRequestedInitialFocus by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var previewChannelId by remember { mutableStateOf<Long?>(null) }
     Row(modifier = Modifier.fillMaxSize()) {
-        val display = if (state.selectedGroup != null)
-            state.channels.filter { it.groupTitle == state.selectedGroup }
-        else state.channels
+        val display = remember(state.channels, state.selectedGroup, query) {
+            state.channels.filter { channel ->
+                (state.selectedGroup == null || channel.groupTitle == state.selectedGroup) &&
+                    (query.isBlank() || channel.name.contains(query, ignoreCase = true))
+            }
+        }
+        val previewChannel = display.firstOrNull { it.id == previewChannelId } ?: display.firstOrNull()
 
         LaunchedEffect(display.map(Channel::id)) {
             if (display.isNotEmpty()) {
@@ -259,39 +265,80 @@ private fun TvLiveTvContent(
             }
         }
 
-        if (display.isEmpty()) {
-            EmptyScreen(message = stringResource(R.string.no_content))
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .padding(top = 18.dp, end = 20.dp, bottom = 18.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .padding(start = 24.dp, top = 32.dp, end = 48.dp, bottom = 48.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.live_tv),
+                style = MaterialTheme.typography.headlineLarge,
+                color = ImaxColors.TextPrimary
+            )
+            Spacer(Modifier.height(24.dp))
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                horizontalArrangement = Arrangement.spacedBy(24.dp)
             ) {
-                itemsIndexed(display, key = { _, channel -> channel.id }) { _, channel ->
-                    ChannelListItem(
-                        channel = channel,
+                Column(
+                    modifier = Modifier
+                        .widthIn(min = 420.dp, max = 500.dp)
+                        .fillMaxHeight()
+                        .clip(A2Shape.large)
+                        .background(ImaxColors.Surface)
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    LiveSearchField(
+                        query = query,
+                        onQueryChange = { query = it },
                         isTv = true,
-                        epgProgram = state.epgPrograms[channel.id],
-                        modifier = Modifier
-                            .focusProperties {
-                                // LEFT uses spatial focus search to a currently visible category.
-                                // The selected category can be outside the composed viewport.
-                                right = FocusRequester.Cancel
-                            },
-                        onClick = {
-                            onPlayChannel(
-                                channel.streamUrl,
-                                channel.name,
-                                channel.id,
-                                state.selectedGroup ?: channel.groupTitle
-                            )
-                        },
-                        onFavoriteToggle = { viewModel.toggleFavorite(channel) }
+                        modifier = Modifier.fillMaxWidth()
                     )
+                    if (display.isEmpty()) {
+                        EmptyScreen(
+                            message = stringResource(R.string.no_content),
+                            modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            contentPadding = PaddingValues(vertical = 2.dp)
+                        ) {
+                            itemsIndexed(display, key = { _, channel -> channel.id }) { index, channel ->
+                                ChannelListItem(
+                                    channel = channel,
+                                    isTv = true,
+                                    selected = previewChannel?.id == channel.id,
+                                    epgProgram = state.epgPrograms[channel.id],
+                                    modifier = Modifier.focusProperties {
+                                        left = FocusRequester.Default
+                                        right = FocusRequester.Cancel
+                                        if (index == 0) up = FocusRequester.Cancel
+                                        if (index == display.lastIndex) down = FocusRequester.Cancel
+                                    },
+                                    onFocused = { previewChannelId = channel.id },
+                                    onClick = {
+                                        onPlayChannel(
+                                            channel.streamUrl,
+                                            channel.name,
+                                            channel.id,
+                                            state.selectedGroup ?: channel.groupTitle
+                                        )
+                                    },
+                                    onFavoriteToggle = { viewModel.toggleFavorite(channel) }
+                                )
+                            }
+                        }
+                    }
                 }
+                TvChannelPreview(
+                    channel = previewChannel,
+                    epgProgram = previewChannel?.let { state.epgPrograms[it.id] },
+                    modifier = Modifier.weight(1f).fillMaxHeight()
+                )
             }
         }
     }
@@ -305,13 +352,49 @@ private fun MobileLiveTvContent(
     onNavigate: (String) -> Unit
 ) {
     val dimens = LocalImaxDimens.current
+    val configuration = LocalConfiguration.current
+    val isTablet = configuration.smallestScreenWidthDp >= 600
     var showCategorySheet by remember { mutableStateOf(false) }
     var recentGroups by remember { mutableStateOf(listOf<String>()) }
     var pinnedGroups by remember { mutableStateOf(listOf<String>()) }
+    var query by remember { mutableStateOf("") }
     val rankedChannels = state.mobileChannels
     val mobileGroups = state.mobileGroups
 
-    Column(modifier = Modifier.fillMaxSize().padding(top = dimens.screenPadding)) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ImaxColors.Background)
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth().height(64.dp),
+            color = ImaxColors.Surface,
+            shape = RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = dimens.screenPadding),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.live_tv),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = ImaxColors.TextPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = { onNavigate(Routes.TV_GUIDE) },
+                    modifier = Modifier.size(dimens.touchTargetMin)
+                ) {
+                    Icon(
+                        Icons.Filled.DateRange,
+                        contentDescription = stringResource(R.string.tv_guide),
+                        tint = ImaxColors.TextSecondary
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = dimens.screenPadding),
             verticalAlignment = Alignment.CenterVertically
@@ -322,13 +405,27 @@ private fun MobileLiveTvContent(
                 color = ImaxColors.TextPrimary,
                 modifier = Modifier.weight(1f)
             )
-            OutlinedButton(onClick = { onNavigate(Routes.TV_GUIDE) }) {
-                Icon(Icons.Filled.DateRange, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.tv_guide))
+            TextButton(onClick = { viewModel.selectGroup(null) }) {
+                Text(
+                    text = stringResource(R.string.all_categories),
+                    color = ImaxColors.Primary,
+                    style = MaterialTheme.typography.labelMedium
+                )
             }
         }
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(8.dp))
+
+        if (isTablet) {
+            LiveSearchField(
+                query = query,
+                onQueryChange = { query = it },
+                isTv = false,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = dimens.screenPadding)
+            )
+            Spacer(Modifier.height(8.dp))
+        }
 
         QuickCategoryBar(
             categories = mobileGroups,
@@ -345,10 +442,11 @@ private fun MobileLiveTvContent(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        val display = if (state.selectedGroup != null) {
-            rankedChannels.filter { it.groupTitle == state.selectedGroup }
-        } else {
-            rankedChannels
+        val display = remember(rankedChannels, state.selectedGroup, query) {
+            rankedChannels.filter { channel ->
+                (state.selectedGroup == null || channel.groupTitle == state.selectedGroup) &&
+                    (query.isBlank() || channel.name.contains(query, ignoreCase = true))
+            }
         }
 
         LaunchedEffect(display.map(Channel::id)) {
@@ -365,12 +463,13 @@ private fun MobileLiveTvContent(
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = dimens.screenPadding, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(display, key = { it.id }) { channel ->
                     ChannelListItem(
                         channel = channel,
                         isTv = false,
+                        selected = false,
                         epgProgram = state.epgPrograms[channel.id],
                         onClick = { onPlayChannel(channel.streamUrl, channel.name, channel.id, state.selectedGroup) },
                         onFavoriteToggle = { viewModel.toggleFavorite(channel) }
@@ -454,50 +553,221 @@ private fun ChannelListLoadingPlaceholder() {
 }
 
 @Composable
+private fun LiveSearchField(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    isTv: Boolean,
+    modifier: Modifier = Modifier
+) {
+    OutlinedTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        modifier = modifier.height(if (isTv) 56.dp else 48.dp),
+        singleLine = true,
+        textStyle = if (isTv) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodyMedium,
+        placeholder = {
+            Text(
+                text = stringResource(R.string.search_hint),
+                color = ImaxColors.TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
+        leadingIcon = {
+            Icon(
+                Icons.Filled.Search,
+                contentDescription = null,
+                tint = ImaxColors.TextSecondary,
+                modifier = Modifier.size(if (isTv) 24.dp else 20.dp)
+            )
+        },
+        trailingIcon = if (query.isNotEmpty()) {
+            {
+                IconButton(
+                    onClick = { onQueryChange("") },
+                    modifier = Modifier.size(if (isTv) 56.dp else 48.dp)
+                ) {
+                    Icon(
+                        Icons.Filled.Clear,
+                        contentDescription = stringResource(R.string.action_clear_search),
+                        tint = ImaxColors.TextSecondary
+                    )
+                }
+            }
+        } else {
+            null
+        },
+        shape = A2Shape.medium,
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedTextColor = ImaxColors.TextPrimary,
+            unfocusedTextColor = ImaxColors.TextPrimary,
+            cursorColor = ImaxColors.Primary,
+            focusedContainerColor = ImaxColors.CardBackground,
+            unfocusedContainerColor = ImaxColors.CardBackground,
+            focusedBorderColor = ImaxColors.FocusBorder,
+            unfocusedBorderColor = ImaxColors.CardBorder
+        )
+    )
+}
+
+@Composable
+private fun TvChannelPreview(
+    channel: Channel?,
+    epgProgram: com.imax.player.data.parser.EpgProgram?,
+    modifier: Modifier = Modifier
+) {
+    if (channel == null) {
+        EmptyScreen(
+            message = stringResource(R.string.no_content),
+            modifier = modifier
+        )
+        return
+    }
+
+    Surface(
+        modifier = modifier,
+        shape = A2Shape.large,
+        color = ImaxColors.CardBackground,
+        border = BorderStroke(1.dp, ImaxColors.CardBorder)
+    ) {
+        Column(modifier = Modifier.fillMaxSize().padding(20.dp)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clip(A2Shape.large)
+                    .background(
+                        androidx.compose.ui.graphics.Brush.verticalGradient(
+                            listOf(ImaxColors.SurfaceElevated, ImaxColors.SurfaceSelected)
+                        )
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                PosterImage(
+                    url = channel.logoUrl,
+                    contentDescription = channel.name,
+                    contentScale = ContentScale.Fit,
+                    fallbackStyle = ArtworkFallbackStyle.Channel,
+                    modifier = Modifier.fillMaxSize().padding(72.dp)
+                )
+                Surface(
+                    modifier = Modifier.align(Alignment.TopStart).padding(16.dp),
+                    shape = A2Shape.small,
+                    color = ImaxColors.Primary
+                ) {
+                    Text(
+                        text = stringResource(R.string.player_content_live),
+                        color = ImaxColors.TextOnPrimary,
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            Text(
+                text = epgProgram?.title ?: channel.name,
+                style = MaterialTheme.typography.headlineMedium,
+                color = ImaxColors.TextPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = listOfNotNull(
+                    channel.name,
+                    channel.groupTitle.takeIf(String::isNotBlank)
+                ).joinToString(" · "),
+                style = MaterialTheme.typography.bodyLarge,
+                color = ImaxColors.TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            epgProgram?.let { program ->
+                Spacer(Modifier.height(12.dp))
+                LinearProgressIndicator(
+                    progress = { program.progressFraction },
+                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
+                    color = ImaxColors.Primary,
+                    trackColor = ImaxColors.CardBorder
+                )
+            }
+        }
+    }
+}
+
+@Composable
 @OptIn(ExperimentalComposeUiApi::class)
 private fun ChannelListItem(
     channel: Channel,
     isTv: Boolean,
     modifier: Modifier = Modifier,
+    selected: Boolean = false,
     epgProgram: com.imax.player.data.parser.EpgProgram? = null,
     onClick: () -> Unit,
-    onFavoriteToggle: () -> Unit
+    onFavoriteToggle: () -> Unit,
+    onFocused: () -> Unit = {}
 ) {
-    val interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val interactionSource = remember(channel.id) {
+        androidx.compose.foundation.interaction.MutableInteractionSource()
+    }
     val isFocused by interactionSource.collectIsFocusedAsState()
     val itemShape = RoundedCornerShape(12.dp)
-
-    val targetBackgroundColor = if (isTv) {
-        if (isFocused) ImaxColors.SurfaceElevated else ImaxColors.CardBackground
-    } else {
-        if (isFocused) ImaxColors.SurfaceVariant else ImaxColors.CardBackground
+    LaunchedEffect(isFocused, channel.id) {
+        if (isFocused) onFocused()
     }
-    val backgroundColor by animateColorAsState(targetBackgroundColor, tween(150), label = "channelBg")
+
+    val targetBackgroundColor = when {
+        isTv && isFocused -> ImaxColors.SurfaceFocus
+        isTv && selected -> ImaxColors.SurfaceSelected
+        else -> ImaxColors.CardBackground
+    }
+    val backgroundColor by animateColorAsState(
+        targetBackgroundColor,
+        tween(A2Motion.FastMillis),
+        label = "channelBg"
+    )
 
     val targetContentColor = ImaxColors.TextPrimary
-    val contentColor by animateColorAsState(targetContentColor, tween(150), label = "channelText")
+    val contentColor by animateColorAsState(
+        targetContentColor,
+        tween(A2Motion.FastMillis),
+        label = "channelText"
+    )
 
-    val targetSecondaryColor = if (isTv && isFocused) ImaxColors.TextSecondary else ImaxColors.TextTertiary
-    val secondaryContentColor by animateColorAsState(targetSecondaryColor, tween(150), label = "channelSecondaryText")
+    val targetSecondaryColor = if (isTv) ImaxColors.TextSecondary else ImaxColors.TextTertiary
+    val secondaryContentColor by animateColorAsState(
+        targetSecondaryColor,
+        tween(A2Motion.FastMillis),
+        label = "channelSecondaryText"
+    )
 
-    val targetScale = if (isTv && isFocused) 1.035f else 1f
-    val scale by animateFloatAsState(targetScale, tween(150), label = "channelScale")
+    val targetScale = if (isTv && isFocused) A2Motion.FocusScale else 1f
+    val scale by animateFloatAsState(
+        targetScale,
+        tween(A2Motion.StandardMillis),
+        label = "channelScale"
+    )
 
     val borderWidth = when {
         isTv && isFocused -> 4.dp
-        !isTv && isFocused -> 1.dp
-        else -> 0.dp
+        isTv && selected -> 2.dp
+        else -> 1.dp
     }
-    val borderColor = if (isFocused) ImaxColors.FocusBorder else Color.Transparent
+    val borderColor = when {
+        isTv && isFocused -> ImaxColors.FocusBorder
+        isTv && selected -> ImaxColors.SelectedBorder
+        else -> ImaxColors.CardBorder
+    }
 
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .heightIn(min = if (isTv) 96.dp else 72.dp)
             .zIndex(if (isFocused) 1f else 0f)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-                shadowElevation = if (isTv && isFocused) 18.dp.toPx() else 0f
+                shadowElevation = if (isTv && isFocused) 16.dp.toPx() else 0f
                 ambientShadowColor = ImaxColors.FocusGlow
                 spotShadowColor = ImaxColors.FocusGlow
                 this.shape = itemShape
@@ -511,28 +781,29 @@ private fun ChannelListItem(
                 indication = if (isTv) null else androidx.compose.foundation.LocalIndication.current,
                 onClick = onClick
             )
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = if (isTv) 16.dp else 10.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         PosterImage(
             url = channel.logoUrl,
             contentDescription = channel.name,
             contentScale = ContentScale.Fit,
+            fallbackStyle = ArtworkFallbackStyle.Channel,
             modifier = Modifier
-                .size(if (isTv) 48.dp else 40.dp)
-                .clip(CircleShape)
+                .size(if (isTv) 60.dp else 44.dp)
+                .clip(RoundedCornerShape(10.dp))
                 .background(if (isTv && isFocused) ImaxColors.Primary.copy(alpha = 0.14f) else ImaxColors.Surface)
         )
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(channel.name, style = MaterialTheme.typography.titleMedium,
+            Text(channel.name, style = if (isTv) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium,
                 color = contentColor,
-                fontWeight = if (isTv && isFocused) androidx.compose.ui.text.font.FontWeight.Bold else androidx.compose.ui.text.font.FontWeight.Normal,
+                fontWeight = if (isTv) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Normal,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis)
             Text(
                 text = epgProgram?.title ?: stringResource(R.string.epg_no_data),
-                style = MaterialTheme.typography.bodySmall,
+                style = if (isTv) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodySmall,
                 color = secondaryContentColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -548,24 +819,24 @@ private fun ChannelListItem(
         }
         IconButton(
             onClick = onFavoriteToggle,
-            modifier = if (isTv) {
-                Modifier.focusProperties { canFocus = false }
-            } else {
-                Modifier
-            }
+            modifier = Modifier
+                .size(if (isTv) 56.dp else 48.dp)
+                .then(if (isTv) Modifier.focusProperties { canFocus = false } else Modifier)
         ) {
             Icon(
                 imageVector = if (channel.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                contentDescription = "Favorite",
+                contentDescription = stringResource(
+                    if (channel.isFavorite) R.string.remove_from_favorites else R.string.add_to_favorites
+                ),
                 tint = if (channel.isFavorite) ImaxColors.Primary else if (isTv && isFocused) ImaxColors.TextSecondary else ImaxColors.TextTertiary,
-                modifier = Modifier.size(22.dp)
+                modifier = Modifier.size(if (isTv) 28.dp else 22.dp)
             )
         }
         Icon(
             imageVector = Icons.Filled.PlayArrow,
             contentDescription = stringResource(R.string.action_play),
             tint = ImaxColors.Primary,
-            modifier = Modifier.size(24.dp)
+            modifier = Modifier.size(if (isTv) 32.dp else 24.dp)
         )
     }
 }

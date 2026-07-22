@@ -48,6 +48,8 @@ class ContentRepository @Inject constructor(
 ) {
     private val movieArtworkRepairMutex = Mutex()
     private val movieArtworkRepairIds = ConcurrentHashMap.newKeySet<Long>()
+    private val seriesArtworkRepairMutex = Mutex()
+    private val seriesArtworkRepairIds = ConcurrentHashMap.newKeySet<Long>()
 
     // Channels
     fun getChannels(playlistId: Long): Flow<List<Channel>> =
@@ -158,11 +160,12 @@ class ContentRepository @Inject constructor(
         try {
             val movie = entity.toModel()
             val cached = metadataProvider.getCachedMetadata(movie.name, movie.year, ContentType.MOVIE)
-            if (cached != null && cached.hasReplacementArtwork(movie, replaceExistingArtwork)) {
+            if (cached != null && cached.improves(movie, replaceExistingArtwork)) {
                 updateMovieWithMetadata(movie.id, cached, replaceExistingArtwork)
                 return true
             }
 
+            var providerMetadataResult: MetadataResult? = null
             if (playlist.type == PlaylistType.XTREAM_CODES && movie.streamId > 0) {
                 val providerMetadata = xtreamClient.loadVodMetadata(
                     serverUrl = playlist.serverUrl,
@@ -172,8 +175,11 @@ class ContentRepository @Inject constructor(
                 )
                 if (providerMetadata != null) {
                     val providerResult = providerMetadata.toMetadataResult()
-                    updateMovieWithMetadata(movie.id, providerResult, replaceExistingArtwork)
-                    if (providerResult.hasReplacementArtwork(movie, replaceExistingArtwork)) return true
+                    providerMetadataResult = providerResult
+                    if (providerResult.improves(movie, replaceExistingArtwork)) {
+                        updateMovieWithMetadata(movie.id, providerResult, replaceExistingArtwork)
+                    }
+                    if (providerResult.isCompleteCatalogMetadata()) return true
                 }
             }
 
@@ -181,13 +187,13 @@ class ContentRepository @Inject constructor(
                 title = movie.name,
                 year = movie.year,
                 contentType = ContentType.MOVIE,
-                tmdbId = movie.tmdbId
+                tmdbId = providerMetadataResult?.tmdbId?.takeIf { it > 0 } ?: movie.tmdbId
             )
-            if (fetched != null && fetched.hasReplacementArtwork(movie, replaceExistingArtwork)) {
+            if (fetched != null && fetched.improves(movie, replaceExistingArtwork)) {
                 updateMovieWithMetadata(movie.id, fetched, replaceExistingArtwork)
                 return true
             }
-            return false
+            return providerMetadataResult?.improves(movie, replaceExistingArtwork) == true
         } finally {
             movieArtworkRepairIds.remove(entity.id)
         }
@@ -213,6 +219,180 @@ class ContentRepository @Inject constructor(
 
     suspend fun toggleSeriesFavorite(id: Long, favorite: Boolean) =
         seriesDao.setFavorite(id, favorite)
+
+    suspend fun backfillMissingSeriesArtwork(
+        playlistId: Long,
+        limit: Int = 24
+    ): Int = withContext(Dispatchers.IO) {
+        if (!seriesArtworkRepairMutex.tryLock()) return@withContext 0
+        try {
+            val playlist = playlistDao.getById(playlistId)?.toModel() ?: return@withContext 0
+            val candidates = seriesDao.getByPlaylistSnapshot(playlistId)
+                .asSequence()
+                .filterNot { series -> isUsableArtworkUrl(series.posterUrl) }
+                .take(limit.coerceIn(1, 60))
+                .toList()
+            if (candidates.isEmpty()) return@withContext 0
+
+            val semaphore = Semaphore(3)
+            coroutineScope {
+                candidates.map { series ->
+                    async {
+                        semaphore.withPermit {
+                            repairSeriesMetadata(series, playlist, replaceExistingArtwork = false)
+                        }
+                    }
+                }.awaitAll().count { repaired -> repaired }
+            }
+        } finally {
+            seriesArtworkRepairMutex.unlock()
+        }
+    }
+
+    suspend fun repairSeriesArtwork(seriesId: Long): Boolean = withContext(Dispatchers.IO) {
+        val entity = seriesDao.getById(seriesId) ?: return@withContext false
+        val playlist = playlistDao.getById(entity.playlistId)?.toModel() ?: return@withContext false
+        repairSeriesMetadata(entity, playlist, replaceExistingArtwork = true)
+    }
+
+    /**
+     * Incrementally enriches the whole catalog without flooding provider/TMDB endpoints.
+     * Callers persist the returned offsets so failed titles cannot permanently block later
+     * rows in a large IPTV catalog.
+     */
+    suspend fun enrichIncompleteCatalogMetadata(
+        playlistId: Long,
+        movieOffset: Int,
+        seriesOffset: Int,
+        movieLimit: Int = 60,
+        seriesLimit: Int = 40
+    ): CatalogMetadataRefresh = withContext(Dispatchers.IO) {
+        val playlist = playlistDao.getById(playlistId)?.toModel()
+            ?: return@withContext CatalogMetadataRefresh()
+        // Missing posters are immediately visible in every catalog grid, so rotate through
+        // those rows before spending the foreground budget on secondary plot/cast metadata.
+        // The cursor still advances inside the priority group, preventing an unmatchable title
+        // from permanently blocking later artwork repairs.
+        val movieCandidates = movieDao.getByPlaylistSnapshot(playlistId)
+            .filter(MovieEntity::needsCatalogMetadata)
+            .sortedBy { movie -> isUsableArtworkUrl(movie.posterUrl) }
+        val seriesCandidates = seriesDao.getByPlaylistSnapshot(playlistId)
+            .filter(SeriesEntity::needsCatalogMetadata)
+            .sortedBy { series -> isUsableArtworkUrl(series.posterUrl) }
+        val selectedMovies = movieCandidates.prioritizedCircularSlice(
+            offset = movieOffset,
+            limit = movieLimit.coerceIn(1, 60),
+            isPriority = { movie -> !isUsableArtworkUrl(movie.posterUrl) }
+        )
+        val selectedSeries = seriesCandidates.prioritizedCircularSlice(
+            offset = seriesOffset,
+            limit = seriesLimit.coerceIn(1, 40),
+            isPriority = { series -> !isUsableArtworkUrl(series.posterUrl) }
+        )
+        val semaphore = Semaphore(2)
+
+        val movieUpdates = coroutineScope {
+            selectedMovies.map { movie ->
+                async {
+                    semaphore.withPermit {
+                        runCatching {
+                            repairMovieArtwork(movie, playlist, replaceExistingArtwork = false)
+                        }.getOrElse { error ->
+                            error.rethrowIfCancellation()
+                            Timber.w(
+                                "Movie metadata enrichment failed for id=%d: %s",
+                                movie.id,
+                                error.javaClass.simpleName
+                            )
+                            false
+                        }
+                    }
+                }
+            }.awaitAll().count { it }
+        }
+        val seriesUpdates = coroutineScope {
+            selectedSeries.map { series ->
+                async {
+                    semaphore.withPermit {
+                        runCatching {
+                            repairSeriesMetadata(series, playlist, replaceExistingArtwork = false)
+                        }.getOrElse { error ->
+                            error.rethrowIfCancellation()
+                            Timber.w(
+                                "Series metadata enrichment failed for id=%d: %s",
+                                series.id,
+                                error.javaClass.simpleName
+                            )
+                            false
+                        }
+                    }
+                }
+            }.awaitAll().count { it }
+        }
+
+        CatalogMetadataRefresh(
+            movieProcessed = selectedMovies.size,
+            seriesProcessed = selectedSeries.size,
+            updated = movieUpdates + seriesUpdates,
+            movieRemaining = movieCandidates.size,
+            seriesRemaining = seriesCandidates.size,
+            nextMovieOffset = nextCircularOffset(movieOffset, selectedMovies.size, movieCandidates.size),
+            nextSeriesOffset = nextCircularOffset(seriesOffset, selectedSeries.size, seriesCandidates.size)
+        )
+    }
+
+    private suspend fun repairSeriesMetadata(
+        entity: SeriesEntity,
+        playlist: Playlist,
+        replaceExistingArtwork: Boolean
+    ): Boolean {
+        if (!seriesArtworkRepairIds.add(entity.id)) return false
+        try {
+            val series = entity.toModel()
+            val cached = metadataProvider.getCachedMetadata(
+                series.name,
+                series.year,
+                ContentType.SERIES
+            )
+            if (cached != null && cached.improves(series, replaceExistingArtwork)) {
+                updateSeriesWithMetadata(series.id, cached, replaceExistingArtwork)
+                return true
+            }
+
+            var providerMetadataResult: MetadataResult? = null
+            if (
+                playlist.type == PlaylistType.XTREAM_CODES &&
+                series.seriesId > 0 &&
+                (!isUsableArtworkUrl(series.posterUrl) || !isUsableArtworkUrl(series.backdropUrl))
+            ) {
+                val providerMetadata = xtreamClient.loadSeriesMetadata(
+                    serverUrl = playlist.serverUrl,
+                    username = playlist.username,
+                    password = playlist.password,
+                    seriesId = series.seriesId
+                )
+                if (providerMetadata != null) {
+                    val providerResult = providerMetadata.toMetadataResult()
+                    providerMetadataResult = providerResult
+                    if (providerResult.improves(series, replaceExistingArtwork)) {
+                        updateSeriesWithMetadata(series.id, providerResult, replaceExistingArtwork)
+                    }
+                    if (providerResult.isCompleteCatalogMetadata()) return true
+                }
+            }
+            val fetched = metadataProvider.fetchMetadata(
+                title = series.name,
+                year = series.year,
+                contentType = ContentType.SERIES,
+                tmdbId = providerMetadataResult?.tmdbId?.takeIf { it > 0 } ?: series.tmdbId
+            ) ?: return providerMetadataResult?.improves(series, replaceExistingArtwork) == true
+            if (!fetched.improves(series, replaceExistingArtwork)) return false
+            updateSeriesWithMetadata(series.id, fetched, replaceExistingArtwork)
+            return true
+        } finally {
+            seriesArtworkRepairIds.remove(entity.id)
+        }
+    }
 
     // Episodes
     fun getEpisodes(seriesId: Long): Flow<List<Episode>> =
@@ -373,7 +553,11 @@ class ContentRepository @Inject constructor(
     /**
      * Update a series entity with enriched metadata from TMDB.
      */
-    suspend fun updateSeriesWithMetadata(seriesId: Long, metadata: MetadataResult) {
+    suspend fun updateSeriesWithMetadata(
+        seriesId: Long,
+        metadata: MetadataResult,
+        replaceExistingArtwork: Boolean = false
+    ) {
         withContext(Dispatchers.IO) {
             val entity = seriesDao.getById(seriesId) ?: return@withContext
             val updated = entity.copy(
@@ -383,8 +567,14 @@ class ContentRepository @Inject constructor(
                 genre = metadata.genre.ifBlank { entity.genre },
                 rating = if (entity.rating == 0.0 && metadata.rating > 0) metadata.rating else entity.rating,
                 year = if (entity.year == 0 && metadata.year > 0) metadata.year else entity.year,
-                posterUrl = if (!isUsableArtworkUrl(entity.posterUrl) && isUsableArtworkUrl(metadata.posterUrl)) metadata.posterUrl else entity.posterUrl,
-                backdropUrl = if (!isUsableArtworkUrl(entity.backdropUrl) && isUsableArtworkUrl(metadata.backdropUrl)) metadata.backdropUrl else entity.backdropUrl,
+                posterUrl = if (
+                    isUsableArtworkUrl(metadata.posterUrl) &&
+                    (replaceExistingArtwork || !isUsableArtworkUrl(entity.posterUrl))
+                ) metadata.posterUrl else entity.posterUrl,
+                backdropUrl = if (
+                    isUsableArtworkUrl(metadata.backdropUrl) &&
+                    (replaceExistingArtwork || !isUsableArtworkUrl(entity.backdropUrl))
+                ) metadata.backdropUrl else entity.backdropUrl,
                 tmdbId = if (entity.tmdbId == 0 && metadata.tmdbId > 0) metadata.tmdbId else entity.tmdbId,
                 imdbId = if (entity.imdbId.isBlank() && metadata.imdbId.isNotBlank()) metadata.imdbId else entity.imdbId
             )
@@ -673,8 +863,60 @@ private fun XtreamVodMetadata.toMetadataResult(): MetadataResult = MetadataResul
     confidence = 100.0
 )
 
+data class CatalogMetadataRefresh(
+    val movieProcessed: Int = 0,
+    val seriesProcessed: Int = 0,
+    val updated: Int = 0,
+    val movieRemaining: Int = 0,
+    val seriesRemaining: Int = 0,
+    val nextMovieOffset: Int = 0,
+    val nextSeriesOffset: Int = 0
+)
+
+internal fun MovieEntity.needsCatalogMetadata(): Boolean =
+    !isUsableArtworkUrl(posterUrl) ||
+        !isUsableArtworkUrl(backdropUrl) ||
+        plot.isBlank() ||
+        genre.isBlank() ||
+        year <= 0 ||
+        tmdbId <= 0
+
+internal fun SeriesEntity.needsCatalogMetadata(): Boolean =
+    !isUsableArtworkUrl(posterUrl) ||
+        !isUsableArtworkUrl(backdropUrl) ||
+        plot.isBlank() ||
+        genre.isBlank() ||
+        year <= 0 ||
+        tmdbId <= 0
+
+internal fun nextCircularOffset(currentOffset: Int, processed: Int, total: Int): Int {
+    if (total <= 0 || processed <= 0) return 0
+    return (currentOffset.mod(total) + processed).mod(total)
+}
+
+private fun <T> List<T>.circularSlice(offset: Int, limit: Int): List<T> {
+    if (isEmpty() || limit <= 0) return emptyList()
+    val start = offset.mod(size)
+    return List(minOf(limit, size)) { index -> this[(start + index).mod(size)] }
+}
+
+private fun <T> List<T>.prioritizedCircularSlice(
+    offset: Int,
+    limit: Int,
+    isPriority: (T) -> Boolean
+): List<T> {
+    if (isEmpty() || limit <= 0) return emptyList()
+    val priority = filter(isPriority)
+    val selectedPriority = priority.circularSlice(offset, limit)
+    if (selectedPriority.size >= limit) return selectedPriority
+
+    val fallback = filterNot(isPriority)
+    return selectedPriority + fallback.circularSlice(offset, limit - selectedPriority.size)
+}
+
 private fun MetadataResult.hasReplacementArtwork(
-    movie: Movie,
+    currentPoster: String,
+    currentBackdrop: String,
     replaceExistingArtwork: Boolean
 ): Boolean {
     fun isReplacement(candidateUrl: String, currentUrl: String): Boolean =
@@ -682,6 +924,37 @@ private fun MetadataResult.hasReplacementArtwork(
             (!isUsableArtworkUrl(currentUrl) ||
                 (replaceExistingArtwork && !candidateUrl.equals(currentUrl, ignoreCase = true)))
 
-    return isReplacement(posterUrl, movie.posterUrl) ||
-        isReplacement(backdropUrl, movie.backdropUrl)
+    return isReplacement(posterUrl, currentPoster) ||
+        isReplacement(backdropUrl, currentBackdrop)
 }
+
+private fun MetadataResult.improves(movie: Movie, replaceExistingArtwork: Boolean): Boolean =
+    hasReplacementArtwork(movie.posterUrl, movie.backdropUrl, replaceExistingArtwork) ||
+        (movie.plot.isBlank() && overview.isNotBlank()) ||
+        (movie.genre.isBlank() && genre.isNotBlank()) ||
+        (movie.cast.isBlank() && cast.isNotBlank()) ||
+        (movie.director.isBlank() && director.isNotBlank()) ||
+        (movie.rating <= 0.0 && rating > 0.0) ||
+        (movie.year <= 0 && year > 0) ||
+        (movie.duration <= 0 && runtime > 0) ||
+        (movie.tmdbId <= 0 && tmdbId > 0) ||
+        (movie.imdbId.isBlank() && imdbId.isNotBlank())
+
+private fun MetadataResult.improves(series: Series, replaceExistingArtwork: Boolean): Boolean =
+    hasReplacementArtwork(series.posterUrl, series.backdropUrl, replaceExistingArtwork) ||
+        (series.plot.isBlank() && overview.isNotBlank()) ||
+        (series.genre.isBlank() && genre.isNotBlank()) ||
+        (series.cast.isBlank() && cast.isNotBlank()) ||
+        (series.director.isBlank() && director.isNotBlank()) ||
+        (series.rating <= 0.0 && rating > 0.0) ||
+        (series.year <= 0 && year > 0) ||
+        (series.tmdbId <= 0 && tmdbId > 0) ||
+        (series.imdbId.isBlank() && imdbId.isNotBlank())
+
+private fun MetadataResult.isCompleteCatalogMetadata(): Boolean =
+    isUsableArtworkUrl(posterUrl) &&
+        isUsableArtworkUrl(backdropUrl) &&
+        overview.isNotBlank() &&
+        genre.isNotBlank() &&
+        year > 0 &&
+        tmdbId > 0

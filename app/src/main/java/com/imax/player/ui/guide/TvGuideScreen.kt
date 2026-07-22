@@ -1,11 +1,17 @@
 package com.imax.player.ui.guide
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -26,12 +33,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -49,13 +59,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -63,6 +74,9 @@ import androidx.lifecycle.viewModelScope
 import com.imax.player.R
 import com.imax.player.core.catchup.CatchupUrlResolver
 import com.imax.player.core.designsystem.theme.ImaxColors
+import com.imax.player.core.designsystem.theme.A2Motion
+import com.imax.player.core.designsystem.theme.A2Shape
+import com.imax.player.core.designsystem.theme.LocalImaxDimens
 import com.imax.player.core.model.Channel
 import com.imax.player.core.model.Playlist
 import com.imax.player.core.model.PlaylistType
@@ -306,6 +320,7 @@ fun TvGuideScreen(
         GuideContent(
             state = state,
             isTv = isTv,
+            onBack = { onNavigate(Routes.LIVE_TV) },
             onSelectGroup = viewModel::selectGroup,
             onShiftWindow = viewModel::shiftWindow,
             onNow = viewModel::goToNow,
@@ -328,11 +343,10 @@ fun TvGuideScreen(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun GuideContent(
+private fun MobileGuideContent(
     state: TvGuideState,
-    isTv: Boolean,
+    onBack: () -> Unit,
     onSelectGroup: (String?) -> Unit,
     onShiftWindow: (Long) -> Unit,
     onNow: () -> Unit,
@@ -340,10 +354,344 @@ private fun GuideContent(
     onChannelClick: (Channel) -> Unit,
     onProgramClick: (Channel, EpgProgram) -> Unit
 ) {
+    val dimens = LocalImaxDimens.current
+    val timeFormatter = remember { DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault()) }
+    val zone = remember { ZoneId.systemDefault() }
+    val nowLabel = timeFormatter.format(Instant.ofEpochMilli(System.currentTimeMillis()).atZone(zone))
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ImaxColors.Background)
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth().height(64.dp),
+            color = ImaxColors.Surface,
+            shape = RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .size(dimens.touchTargetMin)
+                        .background(ImaxColors.CardBackground, A2Shape.medium)
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = stringResource(R.string.player_back),
+                        tint = ImaxColors.TextPrimary
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = stringResource(R.string.tv_guide),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = ImaxColors.TextPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = onRefresh,
+                    enabled = !state.isSyncing,
+                    modifier = Modifier.size(dimens.touchTargetMin)
+                ) {
+                    if (state.isSyncing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(22.dp),
+                            color = ImaxColors.Primary,
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(
+                            Icons.Filled.Refresh,
+                            contentDescription = stringResource(R.string.refresh),
+                            tint = ImaxColors.TextSecondary
+                        )
+                    }
+                }
+            }
+        }
+
+        LazyRow(
+            modifier = Modifier.padding(top = 16.dp),
+            contentPadding = PaddingValues(horizontal = dimens.screenPadding),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            item(key = "guide-window-previous-day") {
+                GuideWindowChip(
+                    text = stringResource(R.string.guide_previous_day),
+                    onClick = { onShiftWindow(-GUIDE_DAY_MS) }
+                )
+            }
+            item(key = "guide-window-previous") {
+                GuideWindowChip(
+                    text = stringResource(R.string.guide_previous_two_hours),
+                    onClick = { onShiftWindow(-GUIDE_SHIFT_MS) }
+                )
+            }
+            item(key = "guide-window-now") {
+                GuideWindowChip(
+                    text = stringResource(R.string.guide_now),
+                    primary = true,
+                    onClick = onNow
+                )
+            }
+            item(key = "guide-window-next") {
+                GuideWindowChip(
+                    text = stringResource(R.string.guide_next_two_hours),
+                    onClick = { onShiftWindow(GUIDE_SHIFT_MS) }
+                )
+            }
+            item(key = "guide-window-next-day") {
+                GuideWindowChip(
+                    text = stringResource(R.string.guide_next_day),
+                    onClick = { onShiftWindow(GUIDE_DAY_MS) }
+                )
+            }
+        }
+
+        LazyRow(
+            modifier = Modifier.padding(top = 8.dp),
+            contentPadding = PaddingValues(horizontal = dimens.screenPadding),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            item(key = "guide-group-all") {
+                GuideGroupChip(
+                    text = stringResource(R.string.category_all),
+                    selected = state.selectedGroup == null,
+                    onClick = { onSelectGroup(null) }
+                )
+            }
+            items(state.groups, key = { it }) { group ->
+                GuideGroupChip(
+                    text = group,
+                    selected = state.selectedGroup == group,
+                    onClick = { onSelectGroup(group) }
+                )
+            }
+        }
+
+        Text(
+            text = "${stringResource(R.string.guide_now)} · $nowLabel",
+            style = MaterialTheme.typography.titleLarge,
+            color = ImaxColors.TextPrimary,
+            modifier = Modifier.padding(horizontal = dimens.screenPadding, vertical = 12.dp)
+        )
+
+        state.status?.let { status ->
+            Text(
+                text = guideStatusMessage(status),
+                color = ImaxColors.TextSecondary,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(horizontal = dimens.screenPadding, vertical = 4.dp)
+            )
+        }
+
+        if (state.isLoading && state.rows.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = ImaxColors.Primary)
+            }
+            return@Column
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = dimens.screenPadding,
+                end = dimens.screenPadding,
+                bottom = dimens.screenPadding
+            ),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            items(state.rows, key = { it.channel.id }) { row ->
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    MobileGuideChannelRow(
+                        channel = row.channel,
+                        programmeTitle = row.programs.firstOrNull()?.title,
+                        onClick = { onChannelClick(row.channel) }
+                    )
+                    if (row.programs.isNotEmpty()) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(
+                                items = row.programs,
+                                key = { guideProgramStableKey(row.channel.id, it) }
+                            ) { program ->
+                                GuideProgramCell(
+                                    program = program,
+                                    catchupAvailable = row.channel.catchupSource.isNotBlank() ||
+                                        (state.playlist?.type == PlaylistType.XTREAM_CODES && row.channel.streamId > 0),
+                                    isTv = false,
+                                    modifier = Modifier.width(220.dp).height(72.dp),
+                                    onClick = { onProgramClick(row.channel, program) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GuideWindowChip(
+    text: String,
+    onClick: () -> Unit,
+    primary: Boolean = false
+) {
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.height(48.dp),
+        shape = A2Shape.medium,
+        color = if (primary) ImaxColors.Primary else ImaxColors.CardBackground,
+        border = if (primary) null else BorderStroke(1.dp, ImaxColors.CardBorder)
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (primary) ImaxColors.TextOnPrimary else ImaxColors.TextSecondary
+            )
+        }
+    }
+}
+
+@Composable
+private fun GuideGroupChip(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.height(48.dp),
+        shape = A2Shape.medium,
+        color = if (selected) ImaxColors.SurfaceSelected else ImaxColors.CardBackground,
+        border = BorderStroke(
+            if (selected) 2.dp else 1.dp,
+            if (selected) ImaxColors.SelectedBorder else ImaxColors.CardBorder
+        )
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (selected) ImaxColors.TextPrimary else ImaxColors.TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun MobileGuideChannelRow(
+    channel: Channel,
+    programmeTitle: String?,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().height(72.dp),
+        shape = A2Shape.medium,
+        color = ImaxColors.CardBackground,
+        border = BorderStroke(1.dp, ImaxColors.CardBorder)
+    ) {
+        Row(
+            modifier = Modifier.padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(ImaxColors.SurfaceElevated),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = channel.name.take(2).uppercase(Locale.getDefault()),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = ImaxColors.Secondary
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = channel.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = ImaxColors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = programmeTitle ?: stringResource(R.string.epg_no_data),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ImaxColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun guideStatusMessage(status: GuideStatus): String = when (status) {
+    GuideStatus.PROGRAM_NOT_STARTED -> stringResource(R.string.guide_program_not_started)
+    GuideStatus.CATCHUP_UNAVAILABLE -> stringResource(R.string.guide_catchup_unavailable)
+    GuideStatus.NO_EPG_MATCH -> stringResource(R.string.guide_no_epg_match)
+    GuideStatus.NO_CHANNELS -> stringResource(R.string.guide_no_channels)
+}
+
+@Composable
+private fun a2GuideFilterChipColors() = FilterChipDefaults.filterChipColors(
+    containerColor = ImaxColors.CardBackground,
+    labelColor = ImaxColors.TextSecondary,
+    selectedContainerColor = ImaxColors.SurfaceSelected,
+    selectedLabelColor = ImaxColors.TextPrimary
+)
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun GuideContent(
+    state: TvGuideState,
+    isTv: Boolean,
+    onBack: () -> Unit,
+    onSelectGroup: (String?) -> Unit,
+    onShiftWindow: (Long) -> Unit,
+    onNow: () -> Unit,
+    onRefresh: () -> Unit,
+    onChannelClick: (Channel) -> Unit,
+    onProgramClick: (Channel, EpgProgram) -> Unit
+) {
+    val isTablet = LocalConfiguration.current.smallestScreenWidthDp >= 600
+    if (!isTv && !isTablet) {
+        MobileGuideContent(
+            state = state,
+            onBack = onBack,
+            onSelectGroup = onSelectGroup,
+            onShiftWindow = onShiftWindow,
+            onNow = onNow,
+            onRefresh = onRefresh,
+            onChannelClick = onChannelClick,
+            onProgramClick = onProgramClick
+        )
+        return
+    }
+
     val horizontalScroll = rememberScrollState()
-    val channelWidth = if (isTv) 210.dp else 124.dp
-    val rowHeight = if (isTv) 82.dp else 70.dp
-    val minuteWidth = if (isTv) 4.5.dp else 3.dp
+    val channelWidth = if (isTv) 410.dp else 210.dp
+    val rowHeight = if (isTv) 108.dp else 82.dp
+    val minuteWidth = if (isTv) 5.3.dp else 3.dp
     val timelineWidth = minuteWidth * (GUIDE_WINDOW_MS / 60_000L).toFloat()
     val timeFormatter = remember { DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault()) }
     val dateFormatter = remember { DateTimeFormatter.ofPattern("EEE d MMM", Locale.getDefault()) }
@@ -367,7 +715,7 @@ private fun GuideContent(
         modifier = Modifier
             .fillMaxSize()
             .background(ImaxColors.Background)
-            .padding(horizontal = if (isTv) 24.dp else 12.dp, vertical = 12.dp)
+            .padding(horizontal = if (isTv) 48.dp else 24.dp, vertical = if (isTv) 32.dp else 16.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -377,7 +725,7 @@ private fun GuideContent(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = stringResource(R.string.tv_guide),
-                    style = MaterialTheme.typography.headlineMedium,
+                    style = if (isTv) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.headlineMedium,
                     color = ImaxColors.TextPrimary
                 )
                 Text(
@@ -389,7 +737,9 @@ private fun GuideContent(
             OutlinedButton(
                 onClick = onRefresh,
                 enabled = !state.isSyncing,
-                modifier = if (isTv) Modifier.focusRequester(refreshFocusRequester) else Modifier
+                modifier = Modifier
+                    .heightIn(min = if (isTv) 56.dp else 48.dp)
+                    .then(if (isTv) Modifier.focusRequester(refreshFocusRequester) else Modifier)
             ) {
                 Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.refresh))
             }
@@ -401,23 +751,40 @@ private fun GuideContent(
             contentPadding = PaddingValues(end = 16.dp)
         ) {
             item {
-                OutlinedButton(onClick = { onShiftWindow(-GUIDE_DAY_MS) }) {
+                OutlinedButton(
+                    onClick = { onShiftWindow(-GUIDE_DAY_MS) },
+                    modifier = Modifier.heightIn(min = if (isTv) 56.dp else 48.dp)
+                ) {
                     Text(stringResource(R.string.guide_previous_day))
                 }
             }
             item {
-                OutlinedButton(onClick = { onShiftWindow(-GUIDE_SHIFT_MS) }) {
+                OutlinedButton(
+                    onClick = { onShiftWindow(-GUIDE_SHIFT_MS) },
+                    modifier = Modifier.heightIn(min = if (isTv) 56.dp else 48.dp)
+                ) {
                     Text(stringResource(R.string.guide_previous_two_hours))
                 }
             }
-            item { Button(onClick = onNow) { Text(stringResource(R.string.guide_now)) } }
             item {
-                OutlinedButton(onClick = { onShiftWindow(GUIDE_SHIFT_MS) }) {
+                Button(
+                    onClick = onNow,
+                    modifier = Modifier.heightIn(min = if (isTv) 56.dp else 48.dp)
+                ) { Text(stringResource(R.string.guide_now)) }
+            }
+            item {
+                OutlinedButton(
+                    onClick = { onShiftWindow(GUIDE_SHIFT_MS) },
+                    modifier = Modifier.heightIn(min = if (isTv) 56.dp else 48.dp)
+                ) {
                     Text(stringResource(R.string.guide_next_two_hours))
                 }
             }
             item {
-                OutlinedButton(onClick = { onShiftWindow(GUIDE_DAY_MS) }) {
+                OutlinedButton(
+                    onClick = { onShiftWindow(GUIDE_DAY_MS) },
+                    modifier = Modifier.heightIn(min = if (isTv) 56.dp else 48.dp)
+                ) {
                     Text(stringResource(R.string.guide_next_day))
                 }
             }
@@ -432,14 +799,18 @@ private fun GuideContent(
                 FilterChip(
                     selected = state.selectedGroup == null,
                     onClick = { onSelectGroup(null) },
-                    label = { Text(stringResource(R.string.category_all)) }
+                    label = { Text(stringResource(R.string.category_all)) },
+                    modifier = Modifier.heightIn(min = if (isTv) 56.dp else 48.dp),
+                    colors = a2GuideFilterChipColors()
                 )
             }
             items(state.groups, key = { group -> group }) { group ->
                 FilterChip(
                     selected = state.selectedGroup == group,
                     onClick = { onSelectGroup(group) },
-                    label = { Text(group, maxLines = 1) }
+                    label = { Text(group, maxLines = 1) },
+                    modifier = Modifier.heightIn(min = if (isTv) 56.dp else 48.dp),
+                    colors = a2GuideFilterChipColors()
                 )
             }
         }
@@ -504,6 +875,8 @@ private fun GuideContent(
                     GuideChannelCell(
                         channel = row.channel,
                         width = channelWidth,
+                        isTv = isTv,
+                        subtitle = row.programs.firstOrNull()?.title,
                         onClick = { onChannelClick(row.channel) }
                     )
                     Box(
@@ -523,6 +896,7 @@ private fun GuideContent(
                                         program = program,
                                         catchupAvailable = row.channel.catchupSource.isNotBlank() ||
                                             (state.playlist?.type == PlaylistType.XTREAM_CODES && row.channel.streamId > 0),
+                                        isTv = isTv,
                                         modifier = Modifier
                                             .offset(x = minuteWidth * layout.offsetMinutes)
                                             .width((minuteWidth * layout.durationMinutes).coerceAtLeast(1.dp))
@@ -552,41 +926,90 @@ private fun GuideContent(
 }
 
 @Composable
-private fun GuideChannelCell(channel: Channel, width: Dp, onClick: () -> Unit) {
-    var focused by remember { mutableStateOf(false) }
+private fun GuideChannelCell(
+    channel: Channel,
+    width: Dp,
+    isTv: Boolean,
+    subtitle: String?,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember(channel.id) { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val showFocus = isTv && focused
+    val scale by animateFloatAsState(
+        targetValue = if (showFocus) A2Motion.FocusScale else 1f,
+        animationSpec = tween(A2Motion.StandardMillis),
+        label = "guideChannelScale"
+    )
+    val container by animateColorAsState(
+        targetValue = if (showFocus) ImaxColors.SurfaceFocus else ImaxColors.CardBackground,
+        animationSpec = tween(A2Motion.FastMillis),
+        label = "guideChannelContainer"
+    )
     Surface(
         modifier = Modifier
             .width(width)
             .fillMaxHeight()
             .padding(end = 4.dp)
-            .onFocusChanged { focused = it.isFocused }
+            .zIndex(if (showFocus) 1f else 0f)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                shadowElevation = if (showFocus) 16.dp.toPx() else 0f
+                ambientShadowColor = ImaxColors.FocusGlow
+                spotShadowColor = ImaxColors.FocusGlow
+            }
             .border(
-                if (focused) 3.dp else 1.dp,
-                if (focused) ImaxColors.FocusBorder else ImaxColors.CardBorder,
-                RoundedCornerShape(8.dp)
+                if (showFocus) 4.dp else 1.dp,
+                if (showFocus) ImaxColors.FocusBorder else ImaxColors.CardBorder,
+                A2Shape.medium
             )
-            .clickable(onClick = onClick),
-        color = if (focused) ImaxColors.SurfaceElevated else ImaxColors.CardBackground,
-        shape = RoundedCornerShape(8.dp)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = if (isTv) null else LocalIndication.current,
+                onClick = onClick
+            ),
+        color = container,
+        shape = A2Shape.medium
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = if (isTv) 16.dp else 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                Icons.Filled.LiveTv,
-                contentDescription = null,
-                tint = ImaxColors.Primary,
-                modifier = Modifier.size(22.dp)
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                channel.name,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                color = ImaxColors.TextPrimary,
-                style = MaterialTheme.typography.bodyMedium
-            )
+            Box(
+                modifier = Modifier
+                    .size(if (isTv) 60.dp else 44.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(ImaxColors.SurfaceElevated),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = channel.name.take(2).uppercase(Locale.getDefault()),
+                    color = ImaxColors.Secondary,
+                    style = if (isTv) MaterialTheme.typography.titleMedium else MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    channel.name,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = ImaxColors.TextPrimary,
+                    style = if (isTv) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        subtitle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = ImaxColors.TextSecondary,
+                        style = if (isTv) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
         }
     }
 }
@@ -595,41 +1018,91 @@ private fun GuideChannelCell(channel: Channel, width: Dp, onClick: () -> Unit) {
 private fun GuideProgramCell(
     program: EpgProgram,
     catchupAvailable: Boolean,
+    isTv: Boolean,
     modifier: Modifier,
     onClick: () -> Unit
 ) {
     val now = System.currentTimeMillis()
     val isCurrent = program.startTime <= now && program.endTime > now
     val isPast = program.endTime <= now
-    var focused by remember { mutableStateOf(false) }
-    val color = when {
-        focused -> ImaxColors.SurfaceElevated
-        isCurrent -> ImaxColors.Primary.copy(alpha = 0.28f)
+    val interactionSource = remember(program.startTime, program.endTime, program.title) {
+        MutableInteractionSource()
+    }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val showFocus = isTv && focused
+    val color by animateColorAsState(
+        targetValue = when {
+        showFocus -> ImaxColors.SurfaceFocus
+        isCurrent -> ImaxColors.SurfaceFocus
         isPast -> ImaxColors.SurfaceVariant.copy(alpha = 0.55f)
         else -> ImaxColors.SurfaceVariant
+        },
+        animationSpec = tween(A2Motion.FastMillis),
+        label = "guideProgramContainer"
+    )
+    val scale by animateFloatAsState(
+        targetValue = if (showFocus) A2Motion.FocusScale else 1f,
+        animationSpec = tween(A2Motion.StandardMillis),
+        label = "guideProgramScale"
+    )
+    val formatter = remember { DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault()) }
+    val zone = remember { ZoneId.systemDefault() }
+    val timeLabel = remember(program.startTime, program.endTime, zone) {
+        val start = formatter.format(Instant.ofEpochMilli(program.startTime).atZone(zone))
+        val end = formatter.format(Instant.ofEpochMilli(program.endTime).atZone(zone))
+        "$start–$end"
     }
 
     Surface(
         modifier = modifier
-            .onFocusChanged { focused = it.isFocused }
+            .zIndex(if (showFocus) 1f else 0f)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                shadowElevation = if (showFocus) 16.dp.toPx() else 0f
+                ambientShadowColor = ImaxColors.FocusGlow
+                spotShadowColor = ImaxColors.FocusGlow
+            }
             .border(
-                if (focused) 3.dp else 1.dp,
-                if (focused) ImaxColors.FocusBorder else ImaxColors.CardBorder,
-                RoundedCornerShape(7.dp)
+                if (showFocus) 4.dp else 1.dp,
+                if (showFocus || isCurrent) ImaxColors.FocusBorder else ImaxColors.CardBorder,
+                A2Shape.medium
             )
-            .clickable(onClick = onClick),
+            .clickable(
+                interactionSource = interactionSource,
+                indication = if (isTv) null else LocalIndication.current,
+                onClick = onClick
+            ),
         color = color,
-        shape = RoundedCornerShape(7.dp)
+        shape = A2Shape.medium
     ) {
-        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+        Column(modifier = Modifier.padding(horizontal = if (isTv) 16.dp else 10.dp, vertical = 8.dp)) {
+            Text(
+                text = if (isCurrent) "${stringResource(R.string.guide_now)} · $timeLabel" else timeLabel,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = if (isCurrent) ImaxColors.Primary else ImaxColors.TextSecondary,
+                style = if (isTv) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(4.dp))
             Text(
                 text = program.title,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 color = ImaxColors.TextPrimary,
-                style = MaterialTheme.typography.bodyMedium,
+                style = if (isTv) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.bodyMedium,
                 fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal
             )
+            if (isCurrent) {
+                Spacer(Modifier.height(8.dp))
+                LinearProgressIndicator(
+                    progress = { program.progressFraction },
+                    modifier = Modifier.fillMaxWidth().height(if (isTv) 5.dp else 3.dp).clip(A2Shape.full),
+                    color = ImaxColors.Primary,
+                    trackColor = ImaxColors.CardBorder
+                )
+            }
             if (isPast && catchupAvailable) {
                 Text(
                     text = stringResource(R.string.guide_catchup),

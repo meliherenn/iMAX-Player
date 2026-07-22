@@ -48,11 +48,17 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.imax.player.core.designsystem.theme.A2Motion
 import com.imax.player.core.designsystem.theme.ImaxColors
 import com.imax.player.core.designsystem.theme.LocalImaxDimens
 import com.imax.player.ui.navigation.Routes
@@ -61,6 +67,7 @@ import kotlinx.coroutines.delay
 
 private const val TV_DRAWER_LOG_TAG = "TvDrawer"
 private const val TV_DRAWER_COLLAPSE_DELAY_MS = 180L
+private const val TV_DRAWER_FALLBACK_FOCUS_DELAY_MS = 420L
 
 data class DrawerItem(
     val route: String,
@@ -98,7 +105,7 @@ fun TvDrawerLayout(
     val dimens = LocalImaxDimens.current
     val items = tvDrawerItems
     val exitLabel = stringResource(R.string.nav_exit_playlist)
-    val logoPainter = painterResource(id = R.mipmap.ic_launcher_foreground)
+    val logoPainter = painterResource(id = R.drawable.imax_logo)
     val exitItem = remember(exitLabel) {
         DrawerItem(
             Routes.EXIT,
@@ -133,7 +140,7 @@ fun TvDrawerLayout(
     val shouldExpandDrawer = isExpanded || remoteMenuExpanded || focusedDrawerTarget != null
     val drawerWidth by animateDpAsState(
         targetValue = if (drawerExpanded) dimens.drawerWidth else dimens.drawerCollapsedWidth,
-        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = A2Motion.StandardMillis, easing = FastOutSlowInEasing),
         label = "tvDrawerWidth"
     )
 
@@ -196,7 +203,7 @@ fun TvDrawerLayout(
     // chance to attach, and only once for this shell instance.
     LaunchedEffect(selectedMenuRoute) {
         if (!hasRequestedFallbackFocus) {
-            delay(140)
+            delay(TV_DRAWER_FALLBACK_FOCUS_DELAY_MS)
             if (!layoutHasFocus) {
                 selectedMenuRoute?.let { route ->
                     val routeIndex = menuRoutes.indexOf(route)
@@ -211,6 +218,16 @@ fun TvDrawerLayout(
                 }
             }
             hasRequestedFallbackFocus = true
+        }
+    }
+
+    // Navigation Compose can restore focus onto the matching rail item when a new top-level
+    // destination installs its drawer. Recover once during that drawer's initial composition;
+    // later, intentional user focus inside the rail is left untouched.
+    LaunchedEffect(selectedRoute) {
+        delay(260)
+        if (!isExpanded && focusedDrawerTarget == selectedRoute) {
+            runCatching { focusManager.moveFocus(FocusDirection.Right) }
         }
     }
 
@@ -357,7 +374,17 @@ fun TvDrawerLayout(
                                 focusedDrawerTarget = null
                             }
                         },
-                        onClick = { onNavigate(item.route) }
+                        onClick = {
+                            if (item.route == selectedRoute) {
+                                runCatching { focusManager.moveFocus(FocusDirection.Right) }
+                            } else {
+                                // The destination owns its first-focus policy. Releasing the old
+                                // rail node prevents focus restoration from pinning the new route
+                                // under an expanded drawer.
+                                focusManager.clearFocus(force = true)
+                                onNavigate(item.route)
+                            }
+                        }
                     )
                 }
 
@@ -386,6 +413,13 @@ fun TvDrawerLayout(
                 }
             }
         }
+
+        Spacer(
+            modifier = Modifier
+                .width(dimens.drawerGutter)
+                .fillMaxHeight()
+                .background(ImaxColors.Background)
+        )
 
         Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
             content()
@@ -471,65 +505,77 @@ private fun CollapsedDrawerPlate(
     isFocused: Boolean
 ) {
     val scale by animateFloatAsState(
-        targetValue = when {
-            isFocused && isSelected -> 1.15f
-            isFocused -> 1.12f
-            else -> 1f
-        },
-        animationSpec = tween(250, easing = FastOutSlowInEasing),
+        targetValue = if (isFocused) A2Motion.FocusScale else 1f,
+        animationSpec = tween(A2Motion.StandardMillis, easing = FastOutSlowInEasing),
         label = "collapseScale"
     )
 
     val bgColor by animateColorAsState(
         targetValue = when {
-            isFocused && isSelected -> ImaxColors.Primary
-            isFocused -> ImaxColors.SurfaceVariant
-            isSelected -> ImaxColors.Primary.copy(alpha = 0.20f)
-            else -> Color.Transparent
+            isFocused -> ImaxColors.SurfaceFocus
+            isSelected -> ImaxColors.SurfaceSelected
+            else -> ImaxColors.CardBackground
         },
-        animationSpec = tween(250, easing = FastOutSlowInEasing),
+        animationSpec = tween(A2Motion.StandardMillis, easing = FastOutSlowInEasing),
         label = "collapseBg"
     )
 
     val contentColor by animateColorAsState(
         targetValue = when {
-            isFocused && isSelected -> Color.White
-            isFocused -> Color.White
-            isSelected -> ImaxColors.Primary
+            isFocused || isSelected -> ImaxColors.TextPrimary
+            item.route == Routes.EXIT -> ImaxColors.Error
             else -> ImaxColors.TextSecondary
         },
-        animationSpec = tween(250, easing = FastOutSlowInEasing),
+        animationSpec = tween(A2Motion.StandardMillis, easing = FastOutSlowInEasing),
         label = "collapseContent"
     )
 
-    val itemShape = RoundedCornerShape(percent = 50)
+    val itemShape = RoundedCornerShape(14.dp)
+    val borderWidth = when {
+        isFocused -> 4.dp
+        isSelected -> 2.dp
+        else -> 1.dp
+    }
+    val borderColor = when {
+        isFocused -> ImaxColors.FocusBorder
+        isSelected -> ImaxColors.SelectedBorder
+        else -> ImaxColors.CardBorder
+    }
 
     Box(
         modifier = Modifier
-            .size(56.dp)
+            .fillMaxWidth()
+            .height(64.dp)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-                shadowElevation = if (isFocused) 16.dp.toPx() else 0f
-                spotShadowColor = ImaxColors.Primary
-                ambientShadowColor = ImaxColors.Primary
+                shadowElevation = if (isFocused) 20.dp.toPx() else 0f
+                spotShadowColor = ImaxColors.FocusGlow
+                ambientShadowColor = ImaxColors.FocusGlow
                 shape = itemShape
                 clip = false
             }
             .clip(itemShape)
             .background(bgColor)
-            .border(
-                width = if (isFocused) 2.dp else 0.dp,
-                color = if (isFocused) Color.White.copy(alpha = 0.9f) else Color.Transparent,
-                shape = itemShape
-            ),
+            .border(borderWidth, borderColor, itemShape),
         contentAlignment = Alignment.Center
     ) {
+        if (isSelected) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 2.dp)
+                    .width(4.dp)
+                    .height(28.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(ImaxColors.Secondary)
+            )
+        }
         Icon(
             imageVector = if (isSelected) item.selectedIcon else item.icon,
             contentDescription = item.label,
             tint = contentColor,
-            modifier = Modifier.size(28.dp)
+            modifier = Modifier.size(32.dp)
         )
     }
 }
@@ -540,73 +586,83 @@ private fun ExpandedDrawerPlate(
     isSelected: Boolean,
     isFocused: Boolean
 ) {
-    val plateShape = RoundedCornerShape(percent = 50)
+    val plateShape = RoundedCornerShape(14.dp)
 
     val scale by animateFloatAsState(
-        targetValue = when {
-            isFocused && isSelected -> 1.06f
-            isFocused -> 1.04f
-            else -> 1f
-        },
-        animationSpec = tween(250, easing = FastOutSlowInEasing),
+        targetValue = if (isFocused) A2Motion.FocusScale else 1f,
+        animationSpec = tween(A2Motion.StandardMillis, easing = FastOutSlowInEasing),
         label = "expandScale"
     )
 
     val bgColor by animateColorAsState(
         targetValue = when {
-            isFocused && isSelected -> Color.White
-            isFocused -> Color.White.copy(alpha = 0.95f)
-            isSelected -> ImaxColors.Primary.copy(alpha = 0.15f)
-            else -> Color.Transparent
+            isFocused -> ImaxColors.SurfaceFocus
+            isSelected -> ImaxColors.SurfaceSelected
+            else -> ImaxColors.CardBackground
         },
-        animationSpec = tween(250, easing = FastOutSlowInEasing),
+        animationSpec = tween(A2Motion.StandardMillis, easing = FastOutSlowInEasing),
         label = "expandBg"
     )
 
     val contentColor by animateColorAsState(
         targetValue = when {
-            isFocused && isSelected -> ImaxColors.Primary
-            isFocused -> ImaxColors.Background
-            isSelected -> ImaxColors.Primary
+            isFocused || isSelected -> ImaxColors.TextPrimary
+            item.route == Routes.EXIT -> ImaxColors.Error
             else -> ImaxColors.TextSecondary
         },
-        animationSpec = tween(250, easing = FastOutSlowInEasing),
+        animationSpec = tween(A2Motion.StandardMillis, easing = FastOutSlowInEasing),
         label = "expandContent"
     )
+
+    val borderWidth = when {
+        isFocused -> 4.dp
+        isSelected -> 2.dp
+        else -> 1.dp
+    }
+    val borderColor = when {
+        isFocused -> ImaxColors.FocusBorder
+        isSelected -> ImaxColors.SelectedBorder
+        else -> ImaxColors.CardBorder
+    }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(52.dp)
+            .height(64.dp)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-                shadowElevation = if (isFocused) 16.dp.toPx() else 0f
-                spotShadowColor = ImaxColors.Primary
-                ambientShadowColor = ImaxColors.Primary
+                shadowElevation = if (isFocused) 20.dp.toPx() else 0f
+                spotShadowColor = ImaxColors.FocusGlow
+                ambientShadowColor = ImaxColors.FocusGlow
                 shape = plateShape
                 clip = false
             }
             .clip(plateShape)
             .background(bgColor)
-            .border(
-                width = if (isFocused) 2.dp else 0.dp,
-                color = if (isFocused) Color.White.copy(alpha = 0.9f) else Color.Transparent,
-                shape = plateShape
-            ),
+            .border(borderWidth, borderColor, plateShape),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (isSelected) {
+            Box(
+                modifier = Modifier
+                    .padding(start = 2.dp)
+                    .width(4.dp)
+                    .height(28.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(ImaxColors.Secondary)
+            )
+        }
         Box(
             modifier = Modifier
-                .padding(vertical = 12.dp)
-                .padding(start = 18.dp, end = 12.dp),
+                .padding(start = 12.dp, end = 14.dp),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = if (isSelected) item.selectedIcon else item.icon,
                 contentDescription = item.label,
                 tint = contentColor,
-                modifier = Modifier.size(26.dp)
+                modifier = Modifier.size(32.dp)
             )
         }
 
@@ -641,7 +697,7 @@ private fun TvDrawerItemRow(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(60.dp)
+            .height(64.dp)
             .zIndex(if (isFocused) 1f else 0f)
             .onFocusChanged {
                 isFocused = it.isFocused
@@ -660,7 +716,11 @@ private fun TvDrawerItemRow(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick
-            ),
+            )
+            .semantics(mergeDescendants = true) {
+                role = Role.Tab
+                selected = isSelected
+            },
         contentAlignment = if (isExpanded) Alignment.CenterStart else Alignment.Center
     ) {
         if (isExpanded) {
@@ -680,15 +740,25 @@ private fun TvDrawerItemRow(
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-// Mobile BottomNavigation 
+// Mobile bottom navigation and tablet navigation rail
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 val bottomNavItems @Composable get() = listOf(
     DrawerItem(Routes.HOME, stringResource(R.string.nav_home), Icons.Outlined.Home, Icons.Filled.Home),
-    DrawerItem(Routes.SEARCH, stringResource(R.string.nav_search), Icons.Outlined.Search, Icons.Filled.Search),
     DrawerItem(Routes.LIVE_TV, stringResource(R.string.nav_live_tv), Icons.Outlined.LiveTv, Icons.Filled.LiveTv),
     DrawerItem(Routes.MOVIES, stringResource(R.string.nav_movies), Icons.Outlined.Movie, Icons.Filled.Movie),
     DrawerItem(Routes.SERIES, stringResource(R.string.nav_series), Icons.Outlined.Tv, Icons.Filled.Tv),
+    DrawerItem(Routes.FAVORITES, stringResource(R.string.favorites), Icons.Outlined.FavoriteBorder, Icons.Filled.Favorite)
+)
+
+val tabletRailItems @Composable get() = listOf(
+    DrawerItem(Routes.HOME, stringResource(R.string.nav_home), Icons.Outlined.Home, Icons.Filled.Home),
+    DrawerItem(Routes.LIVE_TV, stringResource(R.string.nav_live_tv), Icons.Outlined.LiveTv, Icons.Filled.LiveTv),
+    DrawerItem(Routes.MOVIES, stringResource(R.string.nav_movies), Icons.Outlined.Movie, Icons.Filled.Movie),
+    DrawerItem(Routes.SERIES, stringResource(R.string.nav_series), Icons.Outlined.Tv, Icons.Filled.Tv),
+    DrawerItem(Routes.TV_GUIDE, stringResource(R.string.tv_guide), Icons.Outlined.DateRange, Icons.Filled.DateRange),
+    DrawerItem(Routes.SEARCH, stringResource(R.string.nav_search), Icons.Outlined.Search, Icons.Filled.Search),
+    DrawerItem(Routes.FAVORITES, stringResource(R.string.favorites), Icons.Outlined.FavoriteBorder, Icons.Filled.Favorite),
     DrawerItem(Routes.SETTINGS, stringResource(R.string.nav_settings), Icons.Outlined.Settings, Icons.Filled.Settings)
 )
 
@@ -699,93 +769,202 @@ fun MobileScaffoldLayout(
     modifier: Modifier = Modifier,
     content: @Composable (PaddingValues) -> Unit
 ) {
-    Scaffold(
-        modifier = modifier.fillMaxSize(),
-        containerColor = ImaxColors.Background,
-        bottomBar = {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        brush = androidx.compose.ui.graphics.Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                ImaxColors.Background.copy(alpha = 0.8f),
-                                ImaxColors.Background
-                            )
-                        )
-                    )
-                    .padding(horizontal = 16.dp, vertical = 20.dp),
-                contentAlignment = Alignment.BottomCenter
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(percent = 50))
-                        .background(ImaxColors.Surface.copy(alpha = 0.95f))
-                        .border(
-                            width = 1.dp,
-                            color = ImaxColors.CardBorder.copy(alpha = 0.6f),
-                            shape = RoundedCornerShape(percent = 50)
-                        )
-                        .padding(horizontal = 8.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    bottomNavItems.forEach { item ->
-                        val isSelected = selectedRoute == item.route
-                        val iconColor by animateColorAsState(
-                            targetValue = if (isSelected) ImaxColors.Primary else ImaxColors.TextTertiary,
-                            animationSpec = tween(400, easing = FastOutSlowInEasing),
-                            label = "navIconColor"
-                        )
-                        val scale by animateFloatAsState(
-                            targetValue = if (isSelected) 1.25f else 1.0f,
-                            animationSpec = tween(400, easing = FastOutSlowInEasing),
-                            label = "navScale"
-                        )
-                        val interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val isTablet = LocalConfiguration.current.smallestScreenWidthDp >= 600
 
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable(
-                                    interactionSource = interactionSource,
-                                    indication = null,
-                                    onClick = { onNavigate(item.route) }
-                                ),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .graphicsLayer {
-                                        scaleX = scale
-                                        scaleY = scale
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = if (isSelected) item.selectedIcon else item.icon,
-                                    contentDescription = item.label,
-                                    tint = iconColor,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Box(
-                                modifier = Modifier
-                                    .size(4.dp)
-                                    .clip(androidx.compose.foundation.shape.CircleShape)
-                                    .background(if (isSelected) ImaxColors.Primary else Color.Transparent)
-                            )
-                        }
-                    }
-                }
+    if (isTablet) {
+        Row(
+            modifier = modifier
+                .fillMaxSize()
+                .background(ImaxColors.Background)
+        ) {
+            TabletNavigationRail(
+                selectedRoute = selectedRoute,
+                onNavigate = onNavigate
+            )
+            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                content(PaddingValues())
             }
         }
-    ) { paddingValues ->
-        content(paddingValues)
+    } else {
+        Scaffold(
+            modifier = modifier.fillMaxSize(),
+            containerColor = ImaxColors.Background,
+            bottomBar = {
+                MobileBottomNavigation(
+                    selectedRoute = selectedRoute,
+                    onNavigate = onNavigate
+                )
+            }
+        ) { paddingValues ->
+            content(paddingValues)
+        }
+    }
+}
+
+@Composable
+private fun MobileBottomNavigation(
+    selectedRoute: String,
+    onNavigate: (String) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(76.dp)
+            .background(ImaxColors.SurfaceElevated)
+            .border(
+                width = 1.dp,
+                color = ImaxColors.CardBorder,
+                shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
+            )
+            .padding(horizontal = 4.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        bottomNavItems.forEach { item ->
+            val isSelected = selectedRoute == item.route
+            val iconColor by animateColorAsState(
+                targetValue = if (isSelected) ImaxColors.Secondary else ImaxColors.TextSecondary,
+                animationSpec = tween(A2Motion.FastMillis),
+                label = "mobileNavIconColor"
+            )
+            val backgroundColor by animateColorAsState(
+                targetValue = if (isSelected) ImaxColors.SurfaceSelected else Color.Transparent,
+                animationSpec = tween(A2Motion.FastMillis),
+                label = "mobileNavBackground"
+            )
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(backgroundColor)
+                    .clickable(
+                        role = Role.Tab,
+                        onClick = { onNavigate(item.route) }
+                    )
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Tab
+                        selected = isSelected
+                    }
+                    .testTag("mobile_bottom_nav_${item.route}"),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = if (isSelected) item.selectedIcon else item.icon,
+                    contentDescription = null,
+                    tint = iconColor,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = item.label,
+                    color = iconColor,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TabletNavigationRail(
+    selectedRoute: String,
+    onNavigate: (String) -> Unit
+) {
+    val items = tabletRailItems
+
+    Column(
+        modifier = Modifier
+            .width(80.dp)
+            .fillMaxHeight()
+            .background(ImaxColors.Surface)
+            .border(
+                width = 1.dp,
+                color = ImaxColors.CardBorder,
+                shape = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp)
+            )
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Image(
+            painter = painterResource(id = R.mipmap.ic_launcher_foreground),
+            contentDescription = stringResource(R.string.app_name),
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.size(48.dp)
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+
+        items.forEachIndexed { index, item ->
+            if (index == items.lastIndex) {
+                Spacer(modifier = Modifier.weight(1f))
+            }
+            TabletNavigationItem(
+                item = item,
+                isSelected = selectedRoute == item.route,
+                onClick = { onNavigate(item.route) }
+            )
+            if (index < items.lastIndex - 1) {
+                Spacer(modifier = Modifier.height(4.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun TabletNavigationItem(
+    item: DrawerItem,
+    isSelected: Boolean,
+    onClick: () -> Unit
+) {
+    val contentColor by animateColorAsState(
+        targetValue = if (isSelected) ImaxColors.Secondary else ImaxColors.TextSecondary,
+        animationSpec = tween(A2Motion.FastMillis),
+        label = "tabletRailContent"
+    )
+    val backgroundColor by animateColorAsState(
+        targetValue = if (isSelected) ImaxColors.SurfaceSelected else Color.Transparent,
+        animationSpec = tween(A2Motion.FastMillis),
+        label = "tabletRailBackground"
+    )
+
+    Column(
+        modifier = Modifier
+            .size(width = 64.dp, height = 56.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(backgroundColor)
+            .then(
+                if (isSelected) {
+                    Modifier.border(2.dp, ImaxColors.SelectedBorder, RoundedCornerShape(12.dp))
+                } else {
+                    Modifier
+                }
+            )
+            .clickable(role = Role.Tab, onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                role = Role.Tab
+                selected = isSelected
+            }
+            .testTag("tablet_rail_${item.route}"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(
+            imageVector = if (isSelected) item.selectedIcon else item.icon,
+            contentDescription = null,
+            tint = contentColor,
+            modifier = Modifier.size(22.dp)
+        )
+        Text(
+            text = item.label,
+            color = contentColor,
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

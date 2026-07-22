@@ -49,4 +49,24 @@ class StringUtilsTest {
         assertThat(StringUtils.extractYear("No year here")).isNull()
         assertThat(StringUtils.extractYear(null)).isNull()
     }
+
+    @Test
+    fun `cleanTitleForSearch removes provider schedule and bucket noise`() {
+        assertThat(StringUtils.cleanTitleForSearch("TR | FİLM: Annemin Yarası (2016) [PAZAR]"))
+            .isEqualTo("Annemin Yarası")
+        assertThat(StringUtils.cleanTitleForSearch("VOD / The Matrix [4K]"))
+            .isEqualTo("The Matrix")
+    }
+
+    @Test
+    fun `cleanTitleForSearch keeps meaningful title prefixes`() {
+        assertThat(StringUtils.cleanTitleForSearch("Tron: Legacy (2010)"))
+            .isEqualTo("Tron Legacy")
+    }
+
+    @Test
+    fun `cleanTitleForSearch removes standalone lookup year and plus separators`() {
+        assertThat(StringUtils.cleanTitleForSearch("Savas Yolu + Warpath 2020 1080p"))
+            .isEqualTo("Savas Yolu Warpath")
+    }
 }

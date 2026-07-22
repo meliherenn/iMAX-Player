@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -46,18 +47,11 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Storage
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -68,6 +62,9 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
@@ -84,6 +81,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -94,6 +92,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.imax.player.core.common.Resource
 import com.imax.player.core.common.rethrowIfCancellation
+import com.imax.player.R
+import com.imax.player.core.designsystem.theme.A2Shape
+import com.imax.player.core.designsystem.theme.A2Spacing
 import com.imax.player.core.designsystem.theme.ImaxColors
 import com.imax.player.core.designsystem.theme.LocalImaxDimens
 import com.imax.player.core.model.Playlist
@@ -105,7 +106,17 @@ import com.imax.player.data.repository.ConnectedSetupRepository.Companion.PAIRIN
 import com.imax.player.data.repository.ConnectedSetupRepository.Companion.PAIRING_STATUS_EXPIRED
 import com.imax.player.data.repository.ConnectedSetupRepository.Companion.PAIRING_STATUS_PENDING
 import com.imax.player.data.repository.PlaylistRepository
-import com.imax.player.ui.components.GradientButton
+import com.imax.player.ui.components.rememberTvFocusVisualState
+import com.imax.player.ui.components.a2.A2ActionButton
+import com.imax.player.ui.components.a2.A2ActionVariant
+import com.imax.player.ui.components.a2.A2Badge
+import com.imax.player.ui.components.a2.A2BadgeTone
+import com.imax.player.ui.components.a2.A2DialogShell
+import com.imax.player.ui.components.a2.A2IconButton
+import com.imax.player.ui.components.a2.A2ProgressIndicator
+import com.imax.player.ui.components.a2.A2StatusSurface
+import com.imax.player.ui.components.a2.A2StatusType
+import com.imax.player.ui.components.a2.A2TextField
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -127,6 +138,7 @@ private const val TV_ONBOARDING_LOG_TAG = "TvOnboarding"
 data class OnboardingState(
     val playlists: List<Playlist> = emptyList(),
     val isLoading: Boolean = true,
+    val showWelcome: Boolean = true,
     val showAddDialog: Boolean = false,
     val isSyncing: Boolean = false,
     val syncMessage: String = "",
@@ -158,7 +170,13 @@ class OnboardingViewModel @Inject constructor(
                 Timber.d("Starting playlist collection")
                 playlistRepository.getAllPlaylists().collect { playlists ->
                     Timber.d("Collected playlists: count=%d", playlists.size)
-                    _state.update { it.copy(playlists = playlists, isLoading = false) }
+                    _state.update {
+                        it.copy(
+                            playlists = playlists,
+                            isLoading = false,
+                            showWelcome = it.showWelcome && playlists.isEmpty()
+                        )
+                    }
                 }
             } catch(e: Exception) {
                 Timber.e(e, "Error collecting playlists")
@@ -392,6 +410,10 @@ class OnboardingViewModel @Inject constructor(
         }
     }
 
+    fun dismissWelcome() {
+        _state.update { it.copy(showWelcome = false) }
+    }
+
     fun editPlaylist(
         playlist: Playlist,
         name: String,
@@ -464,12 +486,121 @@ fun OnboardingScreen(
             viewModel = viewModel,
             onPlaylistSelected = onPlaylistSelected
         )
+    } else if (!state.isLoading && state.playlists.isEmpty() && state.showWelcome) {
+        MobileWelcomeContent(
+            onStart = {
+                viewModel.dismissWelcome()
+                viewModel.showAddDialog()
+            }
+        )
     } else {
         MobileOnboardingContent(
             state = state,
             viewModel = viewModel,
             onPlaylistSelected = onPlaylistSelected
         )
+    }
+}
+
+@Composable
+private fun MobileWelcomeContent(onStart: () -> Unit) {
+    var showHowItWorks by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ImaxColors.Background)
+            .statusBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Image(
+            painter = painterResource(R.drawable.imax_logo),
+            contentDescription = stringResource(R.string.app_name),
+            modifier = Modifier.width(132.dp).height(88.dp)
+        )
+        Text(
+            text = stringResource(R.string.a2_welcome_title),
+            style = MaterialTheme.typography.displayLarge,
+            color = ImaxColors.TextPrimary,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Text(
+            text = stringResource(R.string.a2_welcome_subtitle),
+            style = MaterialTheme.typography.bodyMedium,
+            color = ImaxColors.TextSecondary,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Image(
+            painter = painterResource(R.drawable.a2_artwork_coast),
+            contentDescription = null,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(184.dp)
+                .clip(A2Shape.medium)
+        )
+        Surface(
+            modifier = Modifier.widthIn(max = 290.dp),
+            shape = A2Shape.medium,
+            color = ImaxColors.CardBackground,
+            border = androidx.compose.foundation.BorderStroke(1.dp, ImaxColors.CardBorder)
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.a2_welcome_notice_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = ImaxColors.TextPrimary
+                )
+                Text(
+                    text = stringResource(R.string.a2_welcome_notice_message),
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp
+                    ),
+                    color = ImaxColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        A2ActionButton(
+            text = stringResource(R.string.a2_welcome_start),
+            onClick = onStart,
+            modifier = Modifier.width(164.dp)
+        )
+        A2ActionButton(
+            text = stringResource(R.string.a2_welcome_how),
+            onClick = { showHowItWorks = true },
+            variant = A2ActionVariant.Secondary,
+            modifier = Modifier.width(164.dp)
+        )
+    }
+
+    if (showHowItWorks) {
+        Dialog(
+            onDismissRequest = { showHowItWorks = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            A2DialogShell(
+                title = stringResource(R.string.a2_welcome_how_title),
+                message = stringResource(R.string.a2_welcome_how_message),
+                icon = Icons.Filled.Info,
+                modifier = Modifier.padding(16.dp),
+                actions = {
+                    A2ActionButton(
+                        text = stringResource(R.string.a2_action_close),
+                        onClick = { showHowItWorks = false },
+                        modifier = Modifier.width(164.dp)
+                    )
+                }
+            )
+        }
     }
 }
 
@@ -495,22 +626,33 @@ private fun MobileOnboardingContent(
                 .padding(dimens.screenPadding),
             horizontalAlignment = Alignment.Start
         ) {
-            Spacer(modifier = Modifier.height(34.dp))
+            Spacer(modifier = Modifier.height(A2Spacing.sm))
 
             MobilePlaylistTopBar(
                 playlistCount = state.playlists.size,
                 onAdd = { viewModel.showAddDialog() }
             )
 
-            Spacer(modifier = Modifier.height(28.dp))
+            Spacer(modifier = Modifier.height(A2Spacing.lg))
 
             if (state.isSyncing) {
-                CircularProgressIndicator(color = ImaxColors.Primary)
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    state.syncMessage,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = ImaxColors.TextSecondary
+                A2StatusSurface(
+                    type = A2StatusType.Syncing,
+                    title = stringResource(R.string.a2_playlist_preparing_title),
+                    message = state.syncMessage,
+                    stateDescription = state.syncMessage,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                )
+            } else if (state.isLoading) {
+                A2StatusSurface(
+                    type = A2StatusType.Loading,
+                    title = stringResource(R.string.loading),
+                    message = stringResource(R.string.a2_playlists_loading_message),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
                 )
             } else {
                 state.syncError?.let { error ->
@@ -525,7 +667,7 @@ private fun MobileOnboardingContent(
                     )
                 } else {
                     Text(
-                        "Listelerim",
+                        stringResource(R.string.a2_my_playlists_title),
                         style = MaterialTheme.typography.headlineMedium,
                         color = ImaxColors.TextPrimary
                     )
@@ -689,7 +831,17 @@ private fun TvOnboardingContent(
                 Spacer(modifier = Modifier.height(16.dp))
             }
 
-            if (state.playlists.isEmpty() && !state.isLoading) {
+            if (state.isLoading) {
+                A2StatusSurface(
+                    type = A2StatusType.Loading,
+                    title = stringResource(R.string.loading),
+                    message = stringResource(R.string.a2_playlists_loading_message),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(horizontal = 72.dp)
+                )
+            } else if (state.playlists.isEmpty()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -879,55 +1031,34 @@ private fun MobilePlaylistTopBar(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "iMAX",
-                    style = MaterialTheme.typography.headlineLarge,
-                    color = ImaxColors.Primary
-                )
-                Text(
-                    " Player",
-                    style = MaterialTheme.typography.headlineLarge,
-                    color = ImaxColors.Secondary
-                )
-            }
+            Image(
+                painter = painterResource(R.mipmap.ic_launcher_foreground),
+                contentDescription = stringResource(R.string.app_name),
+                modifier = Modifier.size(56.dp)
+            )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = if (playlistCount > 0) {
-                    "$playlistCount kaynak hazır"
+                    pluralStringResource(
+                        R.plurals.a2_playlist_sources_ready,
+                        playlistCount,
+                        playlistCount
+                    )
                 } else {
-                    "Kendi oynatma listelerini ekle"
+                    stringResource(R.string.a2_add_own_playlists)
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = ImaxColors.TextTertiary
             )
         }
 
-        Surface(
+        A2ActionButton(
+            text = stringResource(R.string.a2_action_new),
+            icon = Icons.Filled.Add,
+            onClick = onAdd,
             modifier = Modifier
-                .clip(RoundedCornerShape(18.dp))
-                .clickable(onClick = onAdd),
-            shape = RoundedCornerShape(18.dp),
-            color = ImaxColors.Primary.copy(alpha = 0.16f)
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    Icons.Filled.Add,
-                    contentDescription = null,
-                    tint = ImaxColors.Primary,
-                    modifier = Modifier.size(20.dp)
-                )
-                Text(
-                    "Yeni",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = ImaxColors.TextPrimary
-                )
-            }
-        }
+                .widthIn(min = 96.dp)
+        )
     }
 }
 
@@ -942,54 +1073,15 @@ private fun EmptyMobilePlaylistState(
             .padding(top = 36.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Surface(
-            shape = RoundedCornerShape(28.dp),
-            color = ImaxColors.SurfaceVariant.copy(alpha = 0.72f),
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(
-                    width = 1.dp,
-                    color = ImaxColors.CardBorder.copy(alpha = 0.9f),
-                    shape = RoundedCornerShape(28.dp)
-                )
-        ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 30.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = ImaxColors.Primary.copy(alpha = 0.16f)
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.PlaylistAdd,
-                        contentDescription = null,
-                        tint = ImaxColors.Primary,
-                        modifier = Modifier
-                            .padding(18.dp)
-                            .size(42.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.height(18.dp))
-                Text(
-                    "Henüz liste yok",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = ImaxColors.TextPrimary
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    "M3U, dosya veya Xtream hesabını ekleyerek başla.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = ImaxColors.TextSecondary
-                )
-                Spacer(modifier = Modifier.height(22.dp))
-                GradientButton(
-                    text = "Liste Ekle",
-                    icon = Icons.Filled.Add,
-                    onClick = onAdd
-                )
-            }
-        }
+        A2StatusSurface(
+            type = A2StatusType.Empty,
+            title = stringResource(R.string.a2_no_playlists_title),
+            message = stringResource(R.string.a2_no_playlists_message),
+            icon = Icons.AutoMirrored.Filled.PlaylistAdd,
+            actionLabel = stringResource(R.string.a2_add_new_playlist),
+            onAction = onAdd,
+            modifier = Modifier.fillMaxWidth()
+        )
     }
 }
 
@@ -1010,32 +1102,19 @@ private fun PlaylistCard(
         return
     }
 
-    var isFocused by remember { mutableStateOf(false) }
-
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 176.dp)
-            .clip(RoundedCornerShape(26.dp))
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        ImaxColors.SurfaceVariant.copy(alpha = if (isFocused) 0.98f else 0.82f),
-                        ImaxColors.CardBackground.copy(alpha = 0.96f)
-                    )
-                )
-            )
-            .then(
-                Modifier.border(
-                    width = if (isFocused) 2.dp else 1.dp,
-                    color = if (isFocused) ImaxColors.FocusBorder else ImaxColors.CardBorder.copy(alpha = 0.75f),
-                    shape = RoundedCornerShape(26.dp)
-                )
+            .clip(A2Shape.large)
+            .background(if (playlist.isActive) ImaxColors.SurfaceSelected else ImaxColors.CardBackground)
+            .border(
+                width = if (playlist.isActive) 2.dp else 1.dp,
+                color = if (playlist.isActive) ImaxColors.SelectedBorder else ImaxColors.CardBorder,
+                shape = A2Shape.large
             )
             .clickable(onClick = onSelect)
-            .onFocusChanged { isFocused = it.isFocused }
-            .focusable()
-            .padding(18.dp)
+            .padding(A2Spacing.lg)
     ) {
         Column(
             modifier = Modifier.fillMaxWidth(),
@@ -1046,14 +1125,14 @@ private fun PlaylistCard(
                 verticalAlignment = Alignment.Top
             ) {
                 Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = ImaxColors.Primary.copy(alpha = 0.16f),
+                    shape = A2Shape.medium,
+                    color = ImaxColors.SurfaceElevated,
                     modifier = Modifier.size(58.dp)
                 ) {
                     Icon(
                         imageVector = playlistTypeIcon(playlist.type),
                         contentDescription = null,
-                        tint = ImaxColors.Primary,
+                        tint = ImaxColors.Secondary,
                         modifier = Modifier.padding(15.dp)
                     )
                 }
@@ -1077,28 +1156,12 @@ private fun PlaylistCard(
                 }
 
                 if (playlist.isActive) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = ImaxColors.Success.copy(alpha = 0.16f)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                Icons.Filled.CheckCircle,
-                                contentDescription = null,
-                                tint = ImaxColors.Success,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                "Aktif",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = ImaxColors.Success
-                            )
-                        }
-                    }
+                    A2Badge(
+                        text = stringResource(R.string.a2_state_active),
+                        tone = A2BadgeTone.Selected,
+                        leadingIcon = Icons.Filled.CheckCircle,
+                        stateDescription = stringResource(R.string.a2_selected_playlist_state)
+                    )
                 }
             }
 
@@ -1107,17 +1170,17 @@ private fun PlaylistCard(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 PlaylistStatPill(
-                    label = "Kanal",
+                    label = stringResource(R.string.a2_channel_singular),
                     value = playlist.channelCount,
                     modifier = Modifier.weight(1f)
                 )
                 PlaylistStatPill(
-                    label = "Film",
+                    label = stringResource(R.string.a2_movie_singular),
                     value = playlist.movieCount,
                     modifier = Modifier.weight(1f)
                 )
                 PlaylistStatPill(
-                    label = "Dizi",
+                    label = stringResource(R.string.a2_series_singular),
                     value = playlist.seriesCount,
                     modifier = Modifier.weight(1f)
                 )
@@ -1128,47 +1191,25 @@ private fun PlaylistCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Surface(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable(onClick = onSelect),
-                    shape = RoundedCornerShape(16.dp),
-                    color = ImaxColors.Primary.copy(alpha = 0.16f)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            Icons.Filled.PlayArrow,
-                            contentDescription = null,
-                            tint = ImaxColors.Primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            "Aç",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = ImaxColors.TextPrimary
-                        )
-                    }
-                }
+                A2ActionButton(
+                    text = stringResource(R.string.a2_action_open),
+                    icon = Icons.Filled.PlayArrow,
+                    onClick = onSelect,
+                    modifier = Modifier.weight(1f)
+                )
 
                 if (onEdit != null) {
                     PlaylistIconAction(
                         icon = Icons.Filled.Edit,
-                        contentDescription = "Düzenle",
-                        tint = ImaxColors.TextPrimary,
+                        contentDescription = stringResource(R.string.edit),
                         onClick = onEdit
                     )
                 }
 
                 PlaylistIconAction(
                     icon = Icons.Filled.Delete,
-                    contentDescription = "Sil",
-                    tint = ImaxColors.Error.copy(alpha = 0.86f),
+                    contentDescription = stringResource(R.string.delete),
+                    isDestructive = true,
                     onClick = onDelete
                 )
             }
@@ -1212,24 +1253,20 @@ private fun PlaylistStatPill(
 private fun PlaylistIconAction(
     icon: ImageVector,
     contentDescription: String,
-    tint: Color,
+    isDestructive: Boolean = false,
     onClick: () -> Unit
 ) {
-    Surface(
-        modifier = Modifier
-            .size(46.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(16.dp),
-        color = ImaxColors.Background.copy(alpha = 0.42f)
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = tint,
-            modifier = Modifier.padding(12.dp)
-        )
-    }
+    A2IconButton(
+        icon = icon,
+        contentDescription = contentDescription,
+        onClick = onClick,
+        variant = if (isDestructive) {
+            A2ActionVariant.Destructive
+        } else {
+            A2ActionVariant.Ghost
+        },
+        size = 48.dp
+    )
 }
 
 @Composable
@@ -1281,28 +1318,29 @@ private fun TvPlaylistHeader(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                "iMAX",
+                                stringResource(R.string.a2_brand_prefix),
                                 style = MaterialTheme.typography.displaySmall,
                                 color = ImaxColors.Primary
                             )
                             Text(
-                                " Player",
+                                stringResource(R.string.a2_brand_suffix),
                                 style = MaterialTheme.typography.displaySmall,
                                 color = ImaxColors.Secondary
                             )
                         }
                         Text(
                             text = if (playlists.isEmpty()) {
-                                "TV için medya kaynaklarını ekle"
+                                stringResource(R.string.a2_tv_add_media_sources)
                             } else {
-                                "TV liste merkezi"
+                                stringResource(R.string.a2_tv_playlist_center)
                             },
                             style = MaterialTheme.typography.headlineSmall,
                             color = ImaxColors.TextPrimary
                         )
                         Text(
-                            text = activePlaylist?.let { "Aktif kaynak: ${it.name}" }
-                                ?: "Kaynak ekle, test et ve kumandayla devam et.",
+                            text = activePlaylist?.let {
+                                stringResource(R.string.a2_active_source_format, it.name)
+                            } ?: stringResource(R.string.a2_add_source_remote_hint),
                             style = MaterialTheme.typography.titleMedium,
                             color = ImaxColors.TextSecondary,
                             maxLines = 1,
@@ -1311,7 +1349,7 @@ private fun TvPlaylistHeader(
                     }
 
                     TvActionButton(
-                        text = "Yeni liste",
+                        text = stringResource(R.string.a2_new_playlist),
                         icon = Icons.Filled.Add,
                         onClick = onAddPlaylist,
                         isSecondary = true,
@@ -1325,22 +1363,22 @@ private fun TvPlaylistHeader(
                 ) {
                     TvDashboardMetric(
                         value = playlists.size.toString(),
-                        label = "Kaynak",
+                        label = stringResource(R.string.a2_source_singular),
                         modifier = Modifier.weight(1f)
                     )
                     TvDashboardMetric(
                         value = totalChannels.toString(),
-                        label = "Kanal",
+                        label = stringResource(R.string.a2_channel_singular),
                         modifier = Modifier.weight(1f)
                     )
                     TvDashboardMetric(
                         value = totalMovies.toString(),
-                        label = "Film",
+                        label = stringResource(R.string.a2_movie_singular),
                         modifier = Modifier.weight(1f)
                     )
                     TvDashboardMetric(
                         value = totalSeries.toString(),
-                        label = "Dizi",
+                        label = stringResource(R.string.a2_series_singular),
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -1466,17 +1504,17 @@ private fun TvPlaylistRow(
                     ) {
                         TvPlaylistStat(
                             value = playlist.channelCount,
-                            label = "Kanal",
+                            label = stringResource(R.string.a2_channel_singular),
                             modifier = Modifier.weight(1f)
                         )
                         TvPlaylistStat(
                             value = playlist.movieCount,
-                            label = "Film",
+                            label = stringResource(R.string.a2_movie_singular),
                             modifier = Modifier.weight(1f)
                         )
                         TvPlaylistStat(
                             value = playlist.seriesCount,
-                            label = "Dizi",
+                            label = stringResource(R.string.a2_series_singular),
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -1484,7 +1522,7 @@ private fun TvPlaylistRow(
 
                 if (isFocused) {
                     Spacer(modifier = Modifier.width(16.dp))
-                    TvInlineHint("OK ile aç", isHighlighted = true)
+                    TvInlineHint(stringResource(R.string.a2_hint_ok_open), isHighlighted = true)
                 }
             }
         }
@@ -1497,15 +1535,14 @@ private fun TvPlaylistRow(
             if (onEdit != null) {
                 TvPlaylistMiniAction(
                     icon = Icons.Filled.Edit,
-                    contentDescription = "Düzenle",
-                    tint = ImaxColors.TextPrimary,
+                    contentDescription = stringResource(R.string.edit),
                     onClick = onEdit
                 )
             }
             TvPlaylistMiniAction(
                 icon = Icons.Filled.Delete,
-                contentDescription = "Sil",
-                tint = ImaxColors.Error.copy(alpha = 0.9f),
+                contentDescription = stringResource(R.string.delete),
+                isDestructive = true,
                 onClick = onDelete
             )
         }
@@ -1516,62 +1553,30 @@ private fun TvPlaylistRow(
 private fun TvPlaylistMiniAction(
     icon: ImageVector,
     contentDescription: String,
-    tint: Color,
+    isDestructive: Boolean = false,
     onClick: () -> Unit
 ) {
-    var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.08f else 1f,
-        animationSpec = spring(stiffness = 320f),
-        label = "tvPlaylistMiniActionScale"
+    A2IconButton(
+        icon = icon,
+        contentDescription = contentDescription,
+        onClick = onClick,
+        variant = if (isDestructive) {
+            A2ActionVariant.Destructive
+        } else {
+            A2ActionVariant.Ghost
+        },
+        size = 56.dp
     )
-
-    Surface(
-        modifier = Modifier
-            .size(56.dp)
-            .onFocusChanged { isFocused = it.isFocused }
-            .clickable(onClick = onClick)
-            .graphicsLayer(scaleX = scale, scaleY = scale),
-        shape = RoundedCornerShape(18.dp),
-        color = if (isFocused) Color.White else ImaxColors.Background.copy(alpha = 0.5f),
-        border = androidx.compose.foundation.BorderStroke(
-            width = 1.dp,
-            color = if (isFocused) Color.White else ImaxColors.CardBorder.copy(alpha = 0.55f)
-        )
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = if (isFocused) Color.Black else tint,
-            modifier = Modifier.padding(14.dp)
-        )
-    }
 }
 
 @Composable
 private fun TvActivePill() {
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = ImaxColors.Success.copy(alpha = 0.16f)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Icon(
-                Icons.Filled.CheckCircle,
-                contentDescription = null,
-                tint = ImaxColors.Success,
-                modifier = Modifier.size(16.dp)
-            )
-            Text(
-                "Aktif",
-                style = MaterialTheme.typography.labelLarge,
-                color = ImaxColors.Success
-            )
-        }
-    }
+    A2Badge(
+        text = stringResource(R.string.a2_state_active),
+        tone = A2BadgeTone.Selected,
+        leadingIcon = Icons.Filled.CheckCircle,
+        stateDescription = stringResource(R.string.a2_selected_playlist_state)
+    )
 }
 
 @Composable
@@ -1638,18 +1643,18 @@ private fun TvAddPlaylistCard(
             Spacer(modifier = Modifier.width(20.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    "Yeni liste ekle",
+                    stringResource(R.string.a2_add_new_playlist),
                     style = MaterialTheme.typography.headlineMedium,
                     color = ImaxColors.TextPrimary
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    "M3U URL, Xtream / Portal veya yerel dosya. Kumandada OK ile TV uyumlu kurulum akışına geç.",
+                    stringResource(R.string.a2_tv_add_playlist_description),
                     style = MaterialTheme.typography.bodyLarge,
                     color = ImaxColors.TextSecondary
                 )
             }
-            TvInlineHint("OK ile ekle", isHighlighted = isFocused)
+            TvInlineHint(stringResource(R.string.a2_hint_ok_add), isHighlighted = isFocused)
         }
     }
 }
@@ -1687,9 +1692,9 @@ private fun EditPlaylistDialog(
 ) {
     TvAddPlaylistDialog(
         initialPlaylist = playlist,
-        title = "Edit playlist",
-        subtitle = "Update provider details, test the connection and save without leaving the TV playlist manager.",
-        primaryActionText = "Save changes",
+        title = stringResource(R.string.a2_edit_playlist_title),
+        subtitle = stringResource(R.string.a2_edit_playlist_tv_description),
+        primaryActionText = stringResource(R.string.a2_action_save_changes),
         onDismiss = onDismiss,
         onAdd = onSave,
         onTest = onTest
@@ -1699,13 +1704,15 @@ private fun EditPlaylistDialog(
 @Composable
 private fun MobileAddPlaylistDialog(
     initialPlaylist: Playlist? = null,
-    title: String = "Add Playlist",
-    primaryActionText: String = "Add",
+    title: String? = null,
+    primaryActionText: String? = null,
     onDismiss: () -> Unit,
     onAdd: (String, PlaylistType, String, String, String, String, String) -> Unit,
     onTest: (String, PlaylistType, String, String, String, String, (String) -> Unit) -> Unit
 ) {
     val context = LocalContext.current
+    val dialogTitle = title ?: stringResource(R.string.add_playlist)
+    val dialogPrimaryActionText = primaryActionText ?: stringResource(R.string.a2_action_save_continue)
     var selectedType by remember(initialPlaylist?.id) {
         mutableStateOf(initialPlaylist?.type ?: PlaylistType.M3U_URL)
     }
@@ -1726,9 +1733,9 @@ private fun MobileAddPlaylistDialog(
     var username by remember(initialPlaylist?.id) {
         mutableStateOf(initialPlaylist?.username.orEmpty())
     }
-    var password by remember(initialPlaylist?.id) {
-        mutableStateOf(initialPlaylist?.password.orEmpty())
-    }
+    // Existing credentials are retained for an unchanged edit, but never re-rendered.
+    val existingPassword = remember(initialPlaylist?.id) { initialPlaylist?.password.orEmpty() }
+    var password by remember(initialPlaylist?.id) { mutableStateOf("") }
     var epgUrl by remember(initialPlaylist?.id) {
         mutableStateOf(initialPlaylist?.epgUrl.orEmpty())
     }
@@ -1747,187 +1754,210 @@ private fun MobileAddPlaylistDialog(
         }
     }
 
-    val canSave = remember(selectedType, name, url, server, username, password) {
+    val effectivePassword = if (
+        selectedType == PlaylistType.XTREAM_CODES &&
+        password.isBlank() &&
+        initialPlaylist?.type == PlaylistType.XTREAM_CODES
+    ) {
+        existingPassword
+    } else {
+        password
+    }
+    val canSave = remember(selectedType, name, url, server, username, effectivePassword) {
         isDraftValid(
             name = name,
             type = selectedType,
             url = url,
             server = server,
             username = username,
-            password = password
+            password = effectivePassword
         )
     }
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        containerColor = ImaxColors.Surface,
-        titleContentColor = ImaxColors.TextPrimary,
-        textContentColor = ImaxColors.TextSecondary,
-        title = { Text(title, style = MaterialTheme.typography.headlineSmall) },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
-                    "Playlist Type",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = ImaxColors.TextSecondary
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PlaylistType.entries.forEach { type ->
-                        FilterChip(
-                            selected = selectedType == type,
-                            onClick = { selectedType = type },
-                            label = {
-                                Text(
-                                    playlistTypeLabel(type),
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = ImaxColors.Primary.copy(alpha = 0.2f),
-                                selectedLabelColor = ImaxColors.Primary
-                            )
-                        )
-                    }
-                }
-
-                DialogTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = "Playlist Name",
-                    imeAction = ImeAction.Next
-                )
-
-                when (selectedType) {
-                    PlaylistType.M3U_URL -> {
-                        DialogTextField(
-                            value = url,
-                            onValueChange = { url = it },
-                            label = "M3U URL",
-                            keyboardType = KeyboardType.Uri,
-                            imeAction = ImeAction.Next
-                        )
-                    }
-
-                    PlaylistType.M3U_FILE -> {
-                        OutlinedButton(
-                            onClick = {
-                                filePicker.launch(
-                                    arrayOf(
-                                        "application/vnd.apple.mpegurl",
-                                        "audio/x-mpegurl",
-                                        "text/plain",
-                                        "application/octet-stream"
-                                    )
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(if (url.isBlank()) "Choose playlist file" else "Change playlist file")
-                        }
-                        if (url.isNotBlank()) {
-                            Text(
-                                text = "File selected",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = ImaxColors.Success
-                            )
-                        }
-                    }
-
-                    PlaylistType.XTREAM_CODES -> {
-                        DialogTextField(
-                            value = server,
-                            onValueChange = { server = it },
-                            label = "Server URL",
-                            keyboardType = KeyboardType.Uri,
-                            imeAction = ImeAction.Next
-                        )
-                        DialogTextField(
-                            value = username,
-                            onValueChange = { username = it },
-                            label = "Username",
-                            imeAction = ImeAction.Next
-                        )
-                        DialogTextField(
-                            value = password,
-                            onValueChange = { password = it },
-                            label = "Password",
-                            keyboardType = KeyboardType.Password,
-                            imeAction = ImeAction.Next,
-                            visualTransformation = PasswordVisualTransformation()
-                        )
-                    }
-                }
-
-                DialogTextField(
-                    value = epgUrl,
-                    onValueChange = { epgUrl = it },
-                    label = "EPG URL (Optional)",
-                    keyboardType = KeyboardType.Uri,
-                    imeAction = ImeAction.Done
-                )
-
-                testMessage?.let { message ->
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isPositiveTestMessage(message)) {
-                            ImaxColors.Success.copy(alpha = 0.12f)
-                        } else {
-                            ImaxColors.Error.copy(alpha = 0.12f)
-                        }
-                    ) {
-                        Text(
-                            text = message,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (isPositiveTestMessage(message)) {
-                                ImaxColors.Success
-                            } else {
-                                ImaxColors.Error
-                            },
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(
-                    enabled = canSave && !isTesting,
-                    onClick = {
-                        isTesting = true
-                        onTest(name, selectedType, url, server, username, password) { result ->
-                            testMessage = result
-                            isTesting = false
-                        }
-                    }
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        A2DialogShell(
+            title = dialogTitle,
+            stateDescription = dialogTitle,
+            modifier = Modifier.padding(A2Spacing.md),
+            content = {
+                Spacer(Modifier.height(A2Spacing.md))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(A2Spacing.sm)
                 ) {
                     Text(
-                        text = if (isTesting) "Testing..." else "Test",
-                        color = if (canSave) ImaxColors.Primary else ImaxColors.TextTertiary
+                        stringResource(R.string.a2_playlist_type_label),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = ImaxColors.TextSecondary
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(A2Spacing.xs)) {
+                        PlaylistType.entries.forEach { type ->
+                            A2ActionButton(
+                                text = playlistTypeLabel(type),
+                                icon = playlistTypeIcon(type),
+                                iconContentDescription = null,
+                                selected = selectedType == type,
+                                onClick = { selectedType = type },
+                                modifier = Modifier.fillMaxWidth(),
+                                variant = A2ActionVariant.Secondary
+                            )
+                        }
+                    }
+
+                    DialogTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = stringResource(R.string.playlist_name),
+                        imeAction = ImeAction.Next
+                    )
+
+                    when (selectedType) {
+                        PlaylistType.M3U_URL -> {
+                            DialogTextField(
+                                value = url,
+                                onValueChange = { url = it },
+                                label = stringResource(R.string.m3u_url),
+                                keyboardType = KeyboardType.Uri,
+                                imeAction = ImeAction.Next
+                            )
+                        }
+
+                        PlaylistType.M3U_FILE -> {
+                            A2ActionButton(
+                                text = if (url.isBlank()) {
+                                    stringResource(R.string.a2_action_choose_playlist_file)
+                                } else {
+                                    stringResource(R.string.a2_action_change_playlist_file)
+                                },
+                                icon = Icons.AutoMirrored.Filled.InsertDriveFile,
+                                iconContentDescription = null,
+                                onClick = {
+                                    filePicker.launch(
+                                        arrayOf(
+                                            "application/vnd.apple.mpegurl",
+                                            "audio/x-mpegurl",
+                                            "text/plain",
+                                            "application/octet-stream"
+                                        )
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                variant = A2ActionVariant.Secondary
+                            )
+                            if (url.isNotBlank()) {
+                                A2Badge(
+                                    text = stringResource(R.string.a2_file_selected),
+                                    tone = A2BadgeTone.Success
+                                )
+                            }
+                        }
+
+                        PlaylistType.XTREAM_CODES -> {
+                            DialogTextField(
+                                value = server,
+                                onValueChange = { server = it },
+                                label = stringResource(R.string.server_url),
+                                keyboardType = KeyboardType.Uri,
+                                imeAction = ImeAction.Next
+                            )
+                            DialogTextField(
+                                value = username,
+                                onValueChange = { username = it },
+                                label = stringResource(R.string.username),
+                                imeAction = ImeAction.Next
+                            )
+                            DialogTextField(
+                                value = password,
+                                onValueChange = { password = it },
+                                label = stringResource(R.string.password),
+                                keyboardType = KeyboardType.Password,
+                                imeAction = ImeAction.Next,
+                                visualTransformation = PasswordVisualTransformation()
+                            )
+                        }
+                    }
+
+                    DialogTextField(
+                        value = epgUrl,
+                        onValueChange = { epgUrl = it },
+                        label = stringResource(R.string.a2_epg_url_optional),
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Done
+                    )
+
+                    testMessage?.let { message ->
+                        Surface(
+                            shape = A2Shape.medium,
+                            color = if (isPositiveTestMessage(message)) {
+                                ImaxColors.Success.copy(alpha = 0.12f)
+                            } else {
+                                ImaxColors.Error.copy(alpha = 0.12f)
+                            }
+                        ) {
+                            Text(
+                                text = message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isPositiveTestMessage(message)) {
+                                    ImaxColors.Success
+                                } else {
+                                    ImaxColors.Error
+                                },
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            )
+                        }
+                    }
+                }
+            },
+            actions = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(A2Spacing.sm)
+                ) {
+                    A2ActionButton(
+                        text = stringResource(R.string.cancel),
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(1f),
+                        variant = A2ActionVariant.Ghost
+                    )
+                    A2ActionButton(
+                        text = if (isTesting) {
+                            stringResource(R.string.a2_action_testing)
+                        } else {
+                            stringResource(R.string.test_connection)
+                        },
+                        enabled = canSave && !isTesting,
+                        onClick = {
+                            isTesting = true
+                            onTest(name, selectedType, url, server, username, effectivePassword) { result ->
+                                testMessage = result
+                                isTesting = false
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        variant = A2ActionVariant.Secondary,
+                        loading = isTesting
                     )
                 }
-                GradientButton(
-                    text = primaryActionText,
+                Spacer(Modifier.height(A2Spacing.sm))
+                A2ActionButton(
+                    text = dialogPrimaryActionText,
                     enabled = canSave,
+                    modifier = Modifier.fillMaxWidth(),
                     onClick = {
                         if (canSave) {
-                            onAdd(name, selectedType, url, server, username, password, epgUrl)
+                            onAdd(name, selectedType, url, server, username, effectivePassword, epgUrl)
                         }
                     }
                 )
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel", color = ImaxColors.TextSecondary)
-            }
-        }
-    )
+        )
+    }
 }
 
 @Composable
@@ -1939,8 +1969,8 @@ private fun MobileEditPlaylistDialog(
 ) {
     MobileAddPlaylistDialog(
         initialPlaylist = playlist,
-        title = "Edit Playlist",
-        primaryActionText = "Save",
+        title = stringResource(R.string.a2_edit_playlist_title),
+        primaryActionText = stringResource(R.string.save),
         onDismiss = onDismiss,
         onAdd = onSave,
         onTest = onTest
@@ -1950,14 +1980,17 @@ private fun MobileEditPlaylistDialog(
 @Composable
 private fun TvAddPlaylistDialog(
     initialPlaylist: Playlist? = null,
-    title: String = "Add playlist on TV",
-    subtitle: String = "Step 1: choose a provider type. Step 2: fill only the required fields. Step 3: test and save.",
-    primaryActionText: String = "Save and Continue",
+    title: String? = null,
+    subtitle: String? = null,
+    primaryActionText: String? = null,
     onDismiss: () -> Unit,
     onAdd: (String, PlaylistType, String, String, String, String, String) -> Unit,
     onTest: (String, PlaylistType, String, String, String, String, (String) -> Unit) -> Unit,
     onQrClick: (() -> Unit)? = null
 ) {
+    val dialogTitle = title ?: stringResource(R.string.a2_add_playlist_tv_title)
+    val dialogSubtitle = subtitle ?: stringResource(R.string.a2_add_playlist_tv_description)
+    val dialogPrimaryActionText = primaryActionText ?: stringResource(R.string.a2_action_save_continue)
     var selectedType by remember(initialPlaylist?.id) {
         mutableStateOf(initialPlaylist?.type ?: PlaylistType.M3U_URL)
     }
@@ -1978,9 +2011,9 @@ private fun TvAddPlaylistDialog(
     var username by remember(initialPlaylist?.id) {
         mutableStateOf(initialPlaylist?.username.orEmpty())
     }
-    var password by remember(initialPlaylist?.id) {
-        mutableStateOf(initialPlaylist?.password.orEmpty())
-    }
+    // Do not reveal a stored credential when editing. Blank means "leave unchanged".
+    val existingPassword = remember(initialPlaylist?.id) { initialPlaylist?.password.orEmpty() }
+    var password by remember(initialPlaylist?.id) { mutableStateOf("") }
     var epgUrl by remember(initialPlaylist?.id) {
         mutableStateOf(initialPlaylist?.epgUrl.orEmpty())
     }
@@ -1991,14 +2024,23 @@ private fun TvAddPlaylistDialog(
     val typeFocusRequester = remember { FocusRequester() }
     val nameFocusRequester = remember { FocusRequester() }
 
-    val canSave = remember(selectedType, name, url, server, username, password) {
+    val effectivePassword = if (
+        selectedType == PlaylistType.XTREAM_CODES &&
+        password.isBlank() &&
+        initialPlaylist?.type == PlaylistType.XTREAM_CODES
+    ) {
+        existingPassword
+    } else {
+        password
+    }
+    val canSave = remember(selectedType, name, url, server, username, effectivePassword) {
         isDraftValid(
             name = name,
             type = selectedType,
             url = url,
             server = server,
             username = username,
-            password = password
+            password = effectivePassword
         )
     }
 
@@ -2039,23 +2081,23 @@ private fun TvAddPlaylistDialog(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            title,
+                            dialogTitle,
                             style = MaterialTheme.typography.displaySmall,
                             color = ImaxColors.TextPrimary
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            subtitle,
+                            dialogSubtitle,
                             style = MaterialTheme.typography.bodyLarge,
                             color = ImaxColors.TextSecondary
                         )
                     }
-                    TvInlineHint("Dialog focus locked")
+                    TvInlineHint(stringResource(R.string.a2_dialog_focus_locked))
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        "Provider type",
+                        stringResource(R.string.a2_provider_type_title),
                         style = MaterialTheme.typography.headlineSmall,
                         color = ImaxColors.TextPrimary
                     )
@@ -2083,7 +2125,7 @@ private fun TvAddPlaylistDialog(
 
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Text(
-                        "Playlist details",
+                        stringResource(R.string.a2_playlist_details_title),
                         style = MaterialTheme.typography.headlineSmall,
                         color = ImaxColors.TextPrimary
                     )
@@ -2093,8 +2135,8 @@ private fun TvAddPlaylistDialog(
                             name = it
                             testMessage = null
                         },
-                        label = "Playlist name",
-                        placeholder = "Living room playlist",
+                        label = stringResource(R.string.playlist_name),
+                        placeholder = stringResource(R.string.a2_playlist_name_placeholder),
                         focusRequester = nameFocusRequester
                     )
 
@@ -2106,8 +2148,8 @@ private fun TvAddPlaylistDialog(
                                     url = it
                                     testMessage = null
                                 },
-                                label = "M3U URL",
-                                placeholder = "https://provider.example.com/playlist.m3u",
+                                label = stringResource(R.string.m3u_url),
+                                placeholder = stringResource(R.string.a2_m3u_url_placeholder),
                                 keyboardType = KeyboardType.Uri
                             )
                         }
@@ -2119,8 +2161,8 @@ private fun TvAddPlaylistDialog(
                                     url = it
                                     testMessage = null
                                 },
-                                label = "Local file path",
-                                placeholder = "/storage/emulated/0/Download/playlist.m3u"
+                                label = stringResource(R.string.a2_local_file_path_label),
+                                placeholder = stringResource(R.string.a2_local_file_path_placeholder)
                             )
                         }
 
@@ -2131,8 +2173,8 @@ private fun TvAddPlaylistDialog(
                                     server = it
                                     testMessage = null
                                 },
-                                label = "Server URL",
-                                placeholder = "https://portal.example.com",
+                                label = stringResource(R.string.server_url),
+                                placeholder = stringResource(R.string.a2_server_url_placeholder),
                                 keyboardType = KeyboardType.Uri
                             )
                             TvDialogTextField(
@@ -2141,8 +2183,8 @@ private fun TvAddPlaylistDialog(
                                     username = it
                                     testMessage = null
                                 },
-                                label = "Username",
-                                placeholder = "Enter provider username"
+                                label = stringResource(R.string.username),
+                                placeholder = stringResource(R.string.a2_username_placeholder)
                             )
                             TvDialogTextField(
                                 value = password,
@@ -2150,8 +2192,8 @@ private fun TvAddPlaylistDialog(
                                     password = it
                                     testMessage = null
                                 },
-                                label = "Password",
-                                placeholder = "Enter provider password",
+                                label = stringResource(R.string.password),
+                                placeholder = stringResource(R.string.a2_password_placeholder),
                                 keyboardType = KeyboardType.Password,
                                 visualTransformation = PasswordVisualTransformation()
                             )
@@ -2164,8 +2206,8 @@ private fun TvAddPlaylistDialog(
                             epgUrl = it
                             testMessage = null
                         },
-                        label = "EPG URL (Optional)",
-                        placeholder = "https://example.com/epg.xml",
+                        label = stringResource(R.string.a2_epg_url_optional),
+                        placeholder = stringResource(R.string.a2_epg_url_placeholder),
                         keyboardType = KeyboardType.Uri
                     )
                 }
@@ -2218,17 +2260,21 @@ private fun TvAddPlaylistDialog(
                 ) {
                     if (onQrClick != null && initialPlaylist == null) {
                         TvActionButton(
-                            text = "QR ile Uzaktan Ekle",
+                            text = stringResource(R.string.a2_action_remote_add),
                             onClick = onQrClick,
                             modifier = Modifier.weight(1f),
                             isSecondary = true
                         )
                     }
                     TvActionButton(
-                        text = if (isTesting) "Testing..." else "Test Connection",
+                        text = if (isTesting) {
+                            stringResource(R.string.a2_action_testing)
+                        } else {
+                            stringResource(R.string.test_connection)
+                        },
                         onClick = {
                             isTesting = true
-                            onTest(name, selectedType, url, server, username, password) { result ->
+                            onTest(name, selectedType, url, server, username, effectivePassword) { result ->
                                 testMessage = result
                                 isTesting = false
                             }
@@ -2237,15 +2283,15 @@ private fun TvAddPlaylistDialog(
                         modifier = Modifier.weight(1f)
                     )
                     TvActionButton(
-                        text = primaryActionText,
+                        text = dialogPrimaryActionText,
                         onClick = {
-                            onAdd(name, selectedType, url, server, username, password, epgUrl)
+                            onAdd(name, selectedType, url, server, username, effectivePassword, epgUrl)
                         },
                         enabled = canSave,
                         modifier = Modifier.weight(1f)
                     )
                     TvActionButton(
-                        text = "Cancel",
+                        text = stringResource(R.string.cancel),
                         onClick = onDismiss,
                         modifier = Modifier.weight(1f),
                         isSecondary = true
@@ -2265,21 +2311,13 @@ private fun DialogTextField(
     imeAction: ImeAction = ImeAction.Next,
     visualTransformation: VisualTransformation = VisualTransformation.None
 ) {
-    OutlinedTextField(
+    A2TextField(
         value = value,
         onValueChange = onValueChange,
-        label = { Text(label) },
+        label = label,
         modifier = Modifier.fillMaxWidth(),
         singleLine = true,
         visualTransformation = visualTransformation,
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = ImaxColors.Primary,
-            unfocusedBorderColor = ImaxColors.CardBorder,
-            focusedLabelColor = ImaxColors.Primary,
-            cursorColor = ImaxColors.Primary,
-            focusedTextColor = ImaxColors.TextPrimary,
-            unfocusedTextColor = ImaxColors.TextPrimary
-        ),
         keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = imeAction)
     )
 }
@@ -2294,65 +2332,18 @@ private fun TvDialogTextField(
     focusRequester: FocusRequester? = null,
     visualTransformation: VisualTransformation = VisualTransformation.None
 ) {
-    var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.02f else 1f,
-        animationSpec = spring(stiffness = 320f),
-        label = "tvDialogFieldScale"
+    A2TextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = label,
+        placeholder = placeholder,
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),
+        singleLine = true,
+        visualTransformation = visualTransformation,
+        keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = ImeAction.Next)
     )
-
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = if (isFocused) androidx.compose.ui.text.font.FontWeight.Bold else null,
-            color = if (isFocused) ImaxColors.Primary else ImaxColors.TextSecondary,
-            modifier = Modifier.padding(start = 4.dp)
-        )
-
-        OutlinedTextField(
-            value = value,
-            onValueChange = onValueChange,
-            placeholder = {
-                Text(
-                    text = placeholder,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (isFocused) Color.DarkGray else ImaxColors.TextTertiary
-                )
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .graphicsLayer(scaleX = scale, scaleY = scale)
-                .shadow(
-                    elevation = if (isFocused) 16.dp else 0.dp,
-                    shape = RoundedCornerShape(22.dp),
-                    ambientColor = Color.Black,
-                    spotColor = Color.Black
-                )
-                .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-                .onFocusChanged { isFocused = it.isFocused },
-            singleLine = true,
-            visualTransformation = visualTransformation,
-            shape = RoundedCornerShape(22.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = Color.White,
-                unfocusedBorderColor = Color.Transparent,
-                focusedContainerColor = Color.White.copy(alpha = 0.98f),
-                unfocusedContainerColor = ImaxColors.SurfaceVariant.copy(alpha = 0.5f),
-                cursorColor = ImaxColors.Primary,
-                focusedTextColor = Color.Black,
-                unfocusedTextColor = ImaxColors.TextPrimary
-            ),
-            keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = ImeAction.Next),
-            // EXPLICIT override so typography doesn't force white text
-            textStyle = MaterialTheme.typography.titleLarge.copy(
-                color = if (isFocused) Color.Black else ImaxColors.TextPrimary
-            )
-        )
-    }
 }
 
 @Composable
@@ -2368,63 +2359,31 @@ private fun TvTypeCard(
     val icon = playlistTypeIcon(type)
     val title = playlistTypeLabel(type)
     val subtitle = when (type) {
-        PlaylistType.M3U_URL -> "One playlist URL"
-        PlaylistType.XTREAM_CODES -> "Server, username, password"
-        PlaylistType.M3U_FILE -> "Local file path"
+        PlaylistType.M3U_URL -> stringResource(R.string.a2_type_m3u_url_summary)
+        PlaylistType.XTREAM_CODES -> stringResource(R.string.a2_type_xtream_summary)
+        PlaylistType.M3U_FILE -> stringResource(R.string.a2_type_local_file_summary)
     }
 
-    val isFocusedAndSelected = isFocused && isSelected
-    val scale by animateFloatAsState(if (isFocused) 1.05f else 1f)
-    val borderWidth by animateDpAsState(if (isFocused) 2.dp else if (isSelected) 1.dp else 0.dp)
-    
-    val bgColor by animateColorAsState(
-        targetValue = when {
-            isFocusedAndSelected -> Color.White
-            isFocused -> Color.White.copy(alpha = 0.96f)
-            isSelected -> ImaxColors.Primary.copy(alpha = 0.15f)
-            else -> ImaxColors.SurfaceVariant.copy(alpha = 0.4f)
-        }
-    )
-    val borderColor by animateColorAsState(
-        targetValue = when {
-            isFocused -> Color.White
-            isSelected -> ImaxColors.Primary.copy(alpha = 0.5f)
-            else -> Color.Transparent
-        }
-    )
-    val contentColor by animateColorAsState(
-        targetValue = if (isFocused) Color.Black else ImaxColors.TextPrimary
-    )
-    val secondaryContentColor by animateColorAsState(
-        targetValue = if (isFocused) Color.DarkGray else ImaxColors.TextSecondary
-    )
-    val iconBgColor by animateColorAsState(
-        targetValue = when {
-            isFocused -> ImaxColors.Primary.copy(alpha = 0.12f)
-            isSelected -> ImaxColors.Primary.copy(alpha = 0.25f)
-            else -> ImaxColors.Surface
-        }
-    )
-    val iconColor by animateColorAsState(
-        targetValue = if (isFocused) ImaxColors.Primary else if (isSelected) ImaxColors.Primary else ImaxColors.TextSecondary
+    val focusState = rememberTvFocusVisualState(
+        isFocused = isFocused,
+        isSelected = isSelected,
+        defaultSurface = ImaxColors.CardBackground,
+        selectedSurface = ImaxColors.SurfaceSelected,
+        focusedSurface = ImaxColors.SurfaceFocus
     )
 
     Box(
         modifier = modifier
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                shape = RoundedCornerShape(24.dp)
-                clip = true
+                scaleX = focusState.scale
+                scaleY = focusState.scale
+                shadowElevation = focusState.shadowElevation.toPx()
+                spotShadowColor = focusState.glowColor
+                ambientShadowColor = focusState.glowColor
             }
-            .shadow(
-                elevation = if (isFocused) 16.dp else 0.dp,
-                shape = RoundedCornerShape(24.dp),
-                ambientColor = Color.Black,
-                spotColor = Color.Black
-            )
-            .background(bgColor)
-            .border(borderWidth, borderColor, RoundedCornerShape(24.dp))
+            .clip(A2Shape.large)
+            .background(focusState.backgroundColor)
+            .border(focusState.borderWidth, focusState.borderColor, A2Shape.large)
             .onFocusChanged { isFocused = it.isFocused }
             .clickable(
                 interactionSource = interactionSource,
@@ -2442,13 +2401,14 @@ private fun TvTypeCard(
                 modifier = Modifier
                     .size(56.dp)
                     .clip(CircleShape)
-                    .background(iconBgColor),
+                    .background(ImaxColors.SurfaceElevated),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = iconColor,
+                    tint = focusState.accentColor.takeUnless { it == Color.Transparent }
+                        ?: ImaxColors.TextSecondary,
                     modifier = Modifier.size(28.dp)
                 )
             }
@@ -2456,13 +2416,13 @@ private fun TvTypeCard(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleLarge,
-                    color = contentColor,
+                    color = focusState.contentColor,
                     fontWeight = if (isFocused || isSelected) androidx.compose.ui.text.font.FontWeight.Bold else null
                 )
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = secondaryContentColor
+                    color = focusState.secondaryContentColor
                 )
             }
         }
@@ -2477,72 +2437,12 @@ private fun TvFocusableCard(
     content: @Composable (isFocused: Boolean) -> Unit
 ) {
     var hasFocus by remember { mutableStateOf(false) }
-    val isFocusedAndSelected = hasFocus && isSelected
-    val scale by animateFloatAsState(
-        targetValue = when {
-            isFocusedAndSelected -> 1.055f
-            hasFocus -> 1.045f
-            isSelected -> 1.012f
-            else -> 1f
-        },
-        animationSpec = spring(stiffness = 320f),
-        label = "tvFocusScale"
-    )
-    val borderWidth by animateDpAsState(
-        targetValue = when {
-            isFocusedAndSelected -> 4.dp
-            hasFocus -> 3.5.dp
-            isSelected -> 2.dp
-            else -> 1.dp
-        },
-        animationSpec = spring(stiffness = 320f),
-        label = "tvFocusableCardBorderWidth"
-    )
-    val backgroundColor by animateColorAsState(
-        targetValue = when {
-            isFocusedAndSelected -> Color(0xFF2C161D)
-            hasFocus -> Color(0xFF1E1A2E)
-            isSelected -> ImaxColors.Surface.copy(alpha = 0.96f)
-            else -> ImaxColors.Surface
-        },
-        label = "tvFocusableCardBackground"
-    )
-    val borderColor by animateColorAsState(
-        targetValue = when {
-            isFocusedAndSelected -> ImaxColors.Primary
-            hasFocus -> ImaxColors.FocusBorder
-            isSelected -> ImaxColors.Primary.copy(alpha = 0.6f)
-            else -> ImaxColors.CardBorder
-        },
-        label = "tvFocusableCardBorderColor"
-    )
-    val focusGlowColor by animateColorAsState(
-        targetValue = when {
-            isFocusedAndSelected -> ImaxColors.FocusGlow
-            hasFocus -> ImaxColors.FocusGlow
-            else -> Color.Transparent
-        },
-        label = "tvFocusableCardGlowColor"
-    )
-    val indicatorWidth by animateDpAsState(
-        targetValue = when {
-            isFocusedAndSelected -> 12.dp
-            hasFocus -> 10.dp
-            isSelected -> 6.dp
-            else -> 0.dp
-        },
-        animationSpec = spring(stiffness = 320f),
-        label = "tvFocusableCardIndicatorWidth"
-    )
-    val trailingFocusPillColor by animateColorAsState(
-        targetValue = when {
-            onClick == null -> Color.Transparent
-            isFocusedAndSelected -> ImaxColors.Primary.copy(alpha = 0.35f)
-            hasFocus -> ImaxColors.Primary.copy(alpha = 0.25f)
-            isSelected -> ImaxColors.Primary.copy(alpha = 0.15f)
-            else -> Color.Transparent
-        },
-        label = "tvFocusableCardTrailingPill"
+    val focusState = rememberTvFocusVisualState(
+        isFocused = hasFocus,
+        isSelected = isSelected,
+        defaultSurface = ImaxColors.CardBackground,
+        selectedSurface = ImaxColors.SurfaceSelected,
+        focusedSurface = ImaxColors.SurfaceFocus
     )
 
     Box(
@@ -2552,19 +2452,19 @@ private fun TvFocusableCard(
                 if (onClick != null) Modifier.clickable(onClick = onClick)
                 else Modifier
             )
-            .graphicsLayer(scaleX = scale, scaleY = scale)
-            .shadow(
-                elevation = if (hasFocus) 26.dp else 0.dp,
-                shape = RoundedCornerShape(28.dp),
-                ambientColor = if (hasFocus) focusGlowColor else ImaxColors.FocusGlow,
-                spotColor = if (hasFocus) focusGlowColor else ImaxColors.FocusGlow
-            )
-            .clip(RoundedCornerShape(28.dp))
-            .background(backgroundColor)
+            .graphicsLayer {
+                scaleX = focusState.scale
+                scaleY = focusState.scale
+                shadowElevation = focusState.shadowElevation.toPx()
+                spotShadowColor = focusState.glowColor
+                ambientShadowColor = focusState.glowColor
+            }
+            .clip(A2Shape.large)
+            .background(focusState.backgroundColor)
             .border(
-                width = borderWidth,
-                color = borderColor,
-                shape = RoundedCornerShape(28.dp)
+                width = if (!hasFocus && !isSelected) 1.dp else focusState.borderWidth,
+                color = if (!hasFocus && !isSelected) ImaxColors.CardBorder else focusState.borderColor,
+                shape = A2Shape.large
             )
     ) {
         Box(
@@ -2573,30 +2473,14 @@ private fun TvFocusableCard(
                 .padding(horizontal = 14.dp),
             contentAlignment = Alignment.CenterStart
         ) {
-            if (indicatorWidth > 0.dp) {
+            if (hasFocus || isSelected) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterStart)
-                        .width(indicatorWidth)
+                        .width(4.dp)
                         .height(68.dp)
                         .clip(RoundedCornerShape(999.dp))
-                        .background(
-                            when {
-                                isFocusedAndSelected -> ImaxColors.Primary
-                                hasFocus -> ImaxColors.PrimaryVariant
-                                else -> ImaxColors.Primary.copy(alpha = 0.6f)
-                            }
-                        )
-                )
-            }
-            if (trailingFocusPillColor != Color.Transparent) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .width(28.dp)
-                        .height(28.dp)
-                        .clip(CircleShape)
-                        .background(trailingFocusPillColor)
+                        .background(if (hasFocus) ImaxColors.FocusBorder else ImaxColors.Secondary)
                 )
             }
         }
@@ -2614,78 +2498,18 @@ private fun TvActionButton(
     isSecondary: Boolean = false,
     isDestructive: Boolean = false
 ) {
-    val interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-    var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.04f else 1f,
-        animationSpec = spring(stiffness = 320f),
-        label = "tvButtonScale"
-    )
-
-    val backgroundColor = when {
-        !enabled -> ImaxColors.SurfaceVariant.copy(alpha = 0.5f)
-        isDestructive -> ImaxColors.Error.copy(alpha = if (isFocused) 0.6f else 0.18f)
-        isSecondary -> if (isFocused) ImaxColors.SurfaceElevated else ImaxColors.SurfaceVariant
-        else -> if (isFocused) Color.White else ImaxColors.SurfaceVariant.copy(alpha = 0.5f)
-    }
-    val borderColor = when {
-        !enabled -> ImaxColors.CardBorder
-        isDestructive && isFocused -> ImaxColors.Error
-        isSecondary -> if (isFocused) ImaxColors.FocusBorder else ImaxColors.CardBorder
-        isFocused -> ImaxColors.FocusBorder
-        else -> Color.Transparent
-    }
-    val textColor = when {
-        !enabled -> ImaxColors.TextTertiary
-        isFocused && !isDestructive && !isSecondary -> Color.Black
-        isFocused && isSecondary -> ImaxColors.TextPrimary
-        else -> ImaxColors.TextPrimary
-    }
-
-    Box(
-        modifier = modifier
-            .graphicsLayer(scaleX = scale, scaleY = scale)
-            .shadow(
-                elevation = if (isFocused && enabled) 16.dp else 0.dp,
-                shape = RoundedCornerShape(20.dp),
-                ambientColor = if (isFocused) ImaxColors.FocusGlow else Color.Black,
-                spotColor = if (isFocused) ImaxColors.FocusGlow else Color.Black
-            )
-            .background(backgroundColor, RoundedCornerShape(20.dp))
-            .border(if (isFocused) 2.5.dp else 1.dp, borderColor, RoundedCornerShape(20.dp))
-            .onFocusChanged { isFocused = it.isFocused }
-            .clickable(
-                enabled = enabled,
-                onClick = onClick,
-                interactionSource = interactionSource,
-                indication = null
-            )
-            .padding(horizontal = 24.dp, vertical = 14.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
-        ) {
-            if (icon != null) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = textColor,
-                    modifier = Modifier.size(22.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-            }
-            Text(
-                text = text,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = if (isFocused) androidx.compose.ui.text.font.FontWeight.Bold else null,
-                color = textColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+    A2ActionButton(
+        text = text,
+        onClick = onClick,
+        modifier = modifier,
+        icon = icon,
+        enabled = enabled,
+        variant = when {
+            isDestructive -> A2ActionVariant.Destructive
+            isSecondary -> A2ActionVariant.Secondary
+            else -> A2ActionVariant.Primary
         }
-    }
+    )
 }
 
 @Composable
@@ -2738,28 +2562,14 @@ private fun TvSyncingOverlay(message: String) {
                 .onPreviewKeyEvent { true },
             contentAlignment = Alignment.Center
         ) {
-            Surface(
-                shape = RoundedCornerShape(28.dp),
-                color = ImaxColors.Surface
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 32.dp, vertical = 28.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    CircularProgressIndicator(color = ImaxColors.Primary)
-                    Text(
-                        text = "Preparing playlist",
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = ImaxColors.TextPrimary
-                    )
-                    Text(
-                        text = message,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = ImaxColors.TextSecondary
-                    )
-                }
-            }
+            A2StatusSurface(
+                type = A2StatusType.Syncing,
+                title = stringResource(R.string.a2_playlist_preparing_title),
+                message = message,
+                modifier = Modifier
+                    .padding(A2Spacing.xl)
+                    .widthIn(min = 320.dp, max = 560.dp)
+            )
         }
     }
 }
@@ -2772,11 +2582,12 @@ private fun playlistTypeIcon(type: PlaylistType): ImageVector {
     }
 }
 
+@Composable
 private fun playlistTypeLabel(type: PlaylistType): String {
     return when (type) {
-        PlaylistType.M3U_URL -> "M3U URL"
-        PlaylistType.M3U_FILE -> "Local File"
-        PlaylistType.XTREAM_CODES -> "Xtream / Portal"
+        PlaylistType.M3U_URL -> stringResource(R.string.a2_playlist_type_m3u_url)
+        PlaylistType.M3U_FILE -> stringResource(R.string.a2_playlist_type_local_file)
+        PlaylistType.XTREAM_CODES -> stringResource(R.string.a2_playlist_type_xtream)
     }
 }
 
@@ -2789,19 +2600,21 @@ private fun playlistStats(playlist: Playlist): String {
     return stats.ifEmpty { listOf("No synced content yet") }.joinToString("  •  ")
 }
 
+@Composable
 private fun providerHelperTitle(type: PlaylistType): String {
     return when (type) {
-        PlaylistType.M3U_URL -> "Use one direct playlist link"
-        PlaylistType.XTREAM_CODES -> "Use portal credentials"
-        PlaylistType.M3U_FILE -> "Use a local playlist file"
+        PlaylistType.M3U_URL -> stringResource(R.string.a2_helper_m3u_title)
+        PlaylistType.XTREAM_CODES -> stringResource(R.string.a2_helper_xtream_title)
+        PlaylistType.M3U_FILE -> stringResource(R.string.a2_helper_file_title)
     }
 }
 
+@Composable
 private fun providerHelperText(type: PlaylistType): String {
     return when (type) {
-        PlaylistType.M3U_URL -> "Paste a direct M3U address. This is the fastest setup flow for TV remotes."
-        PlaylistType.XTREAM_CODES -> "Enter server URL, username and password. Only the required fields are shown."
-        PlaylistType.M3U_FILE -> "Use this only if the TV already has a local playlist file path you can access."
+        PlaylistType.M3U_URL -> stringResource(R.string.a2_helper_m3u_text)
+        PlaylistType.XTREAM_CODES -> stringResource(R.string.a2_helper_xtream_text)
+        PlaylistType.M3U_FILE -> stringResource(R.string.a2_helper_file_text)
     }
 }
 
@@ -2868,18 +2681,18 @@ private fun TvQrPairingCard(
             Spacer(modifier = Modifier.width(20.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    "QR Kod ile Uzaktan Ekle",
+                    stringResource(R.string.a2_qr_remote_add_title),
                     style = MaterialTheme.typography.headlineMedium,
                     color = ImaxColors.TextPrimary
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    "QR kodu telefonunuzla taratarak listenizi saniyeler içinde yükleyin.",
+                    stringResource(R.string.a2_qr_remote_add_description),
                     style = MaterialTheme.typography.bodyLarge,
                     color = ImaxColors.TextSecondary
                 )
             }
-            TvInlineHint("OK ile başlat", isHighlighted = isFocused)
+            TvInlineHint(stringResource(R.string.a2_hint_ok_start), isHighlighted = isFocused)
         }
     }
 }
@@ -2926,12 +2739,12 @@ private fun TvQrPairingDialog(
                 // Header
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Connected iMAX",
+                        text = stringResource(R.string.a2_connected_imax_title),
                         style = MaterialTheme.typography.displaySmall,
                         color = ImaxColors.TextPrimary
                     )
                     Text(
-                        text = "Kumandayla uzun liste bilgilerini yazmadan telefonunuzdan güvenli bir eşleştirme oturumu açın.",
+                        text = stringResource(R.string.a2_connected_imax_description),
                         style = MaterialTheme.typography.bodyLarge,
                         color = ImaxColors.TextSecondary
                     )
@@ -2955,7 +2768,7 @@ private fun TvQrPairingDialog(
                         qrCode?.let { bitmap ->
                             Image(
                                 bitmap = bitmap.asImageBitmap(),
-                                contentDescription = "Connected iMAX eşleştirme QR kodu",
+                                contentDescription = stringResource(R.string.a2_connected_imax_qr_description),
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .padding(16.dp)
@@ -2970,7 +2783,7 @@ private fun TvQrPairingDialog(
                     ) {
                         Column {
                             Text(
-                                text = "TV Eşleştirme Kodu",
+                                text = stringResource(R.string.a2_tv_pairing_code),
                                 style = MaterialTheme.typography.titleMedium,
                                 color = ImaxColors.TextTertiary
                             )
@@ -2988,7 +2801,7 @@ private fun TvQrPairingDialog(
 
                         Column {
                             Text(
-                                text = "Adres",
+                                text = stringResource(R.string.a2_address),
                                 style = MaterialTheme.typography.titleMedium,
                                 color = ImaxColors.TextTertiary
                             )
@@ -3033,9 +2846,9 @@ private fun TvQrPairingDialog(
                                 }
                                 Text(
                                     text = when (pairingStatus) {
-                                        "completed" -> "Eşleşme başarılı! Listeniz TV'ye aktarılıyor..."
-                                        "error" -> errorMessage ?: "Eşleşme sırasında bir hata oluştu."
-                                        else -> "Oturum açık. Connected iMAX formundan listeyi TV'ye gönderin."
+                                        "completed" -> stringResource(R.string.a2_pairing_completed)
+                                        "error" -> errorMessage ?: stringResource(R.string.a2_pairing_error)
+                                        else -> stringResource(R.string.a2_pairing_pending)
                                     },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = when (pairingStatus) {
@@ -3055,7 +2868,7 @@ private fun TvQrPairingDialog(
                     horizontalArrangement = Arrangement.End
                 ) {
                     TvActionButton(
-                        text = "İptal Et / Kapat",
+                        text = stringResource(R.string.a2_action_cancel_close),
                         onClick = onDismiss,
                         modifier = Modifier
                             .width(220.dp)

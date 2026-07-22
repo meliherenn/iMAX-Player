@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.imax.player.core.designsystem.theme.A2Motion
 import com.imax.player.core.designsystem.theme.ImaxColors
 
 @Immutable
@@ -34,39 +35,35 @@ fun rememberTvFocusVisualState(
     isFocused: Boolean,
     isSelected: Boolean = false,
     defaultSurface: Color = Color.Transparent,
-    selectedSurface: Color = ImaxColors.Primary.copy(alpha = 0.14f),
-    focusedSurface: Color = ImaxColors.SurfaceElevated,
-    selectedFocusedSurface: Color = Color(0xFF4A1C27),
+    selectedSurface: Color = ImaxColors.SurfaceSelected,
+    focusedSurface: Color = ImaxColors.SurfaceFocus,
+    selectedFocusedSurface: Color = ImaxColors.SurfaceFocus,
     defaultContentColor: Color = ImaxColors.TextPrimary,
     defaultSecondaryContentColor: Color = ImaxColors.TextSecondary,
-    selectedContentColor: Color = Color(0xFFFFE3D1),
+    selectedContentColor: Color = ImaxColors.TextPrimary,
     focusedContentColor: Color = Color.White,
     selectedFocusedContentColor: Color = Color.White,
-    selectedBorderColor: Color = ImaxColors.Primary.copy(alpha = 0.58f),
+    selectedBorderColor: Color = ImaxColors.SelectedBorder,
     focusedBorderColor: Color = ImaxColors.FocusBorder,
     selectedFocusedBorderColor: Color = ImaxColors.FocusBorder,
-    selectedAccentColor: Color = ImaxColors.Primary.copy(alpha = 0.78f),
+    selectedAccentColor: Color = ImaxColors.Secondary,
     focusedAccentColor: Color = ImaxColors.FocusBorder,
     selectedFocusedAccentColor: Color = ImaxColors.FocusBorder
 ): TvFocusVisualState {
     val isFocusedAndSelected = isFocused && isSelected
-    val animationSpec = tween<Dp>(180)
+    val animationSpec = tween<Dp>(A2Motion.StandardMillis)
 
     val scale by animateFloatAsState(
         targetValue = when {
-            isFocusedAndSelected -> 1.045f
-            isFocused -> 1.035f
-            isSelected -> 1.01f
+            isFocusedAndSelected || isFocused -> A2Motion.FocusScale
             else -> 1f
         },
-        animationSpec = tween(160),
+        animationSpec = tween(A2Motion.StandardMillis),
         label = "tvFocusScale"
     )
     val shadowElevation by animateDpAsState(
         targetValue = when {
-            isFocusedAndSelected -> 30.dp
-            isFocused -> 28.dp
-            isSelected -> 0.dp
+            isFocusedAndSelected || isFocused -> 20.dp
             else -> 0.dp
         },
         animationSpec = animationSpec,
@@ -74,12 +71,11 @@ fun rememberTvFocusVisualState(
     )
     val borderWidth by animateDpAsState(
         targetValue = when {
-            isFocusedAndSelected -> 5.dp
-            isFocused -> 4.dp
+            isFocusedAndSelected || isFocused -> 4.dp
             isSelected -> 2.dp
             else -> 0.dp
         },
-        animationSpec = tween(160),
+        animationSpec = tween(A2Motion.StandardMillis),
         label = "tvFocusBorderWidth"
     )
     val backgroundColor by animateColorAsState(
@@ -89,7 +85,7 @@ fun rememberTvFocusVisualState(
             isSelected -> selectedSurface
             else -> defaultSurface
         },
-        animationSpec = tween(180),
+        animationSpec = tween(A2Motion.StandardMillis),
         label = "tvFocusBackground"
     )
     val borderColor by animateColorAsState(
@@ -99,7 +95,7 @@ fun rememberTvFocusVisualState(
             isSelected -> selectedBorderColor
             else -> Color.Transparent
         },
-        animationSpec = tween(180),
+        animationSpec = tween(A2Motion.StandardMillis),
         label = "tvFocusBorderColor"
     )
     val contentColor by animateColorAsState(
@@ -109,7 +105,7 @@ fun rememberTvFocusVisualState(
             isSelected -> selectedContentColor
             else -> defaultContentColor
         },
-        animationSpec = tween(180),
+        animationSpec = tween(A2Motion.StandardMillis),
         label = "tvFocusContentColor"
     )
     val secondaryContentColor by animateColorAsState(
@@ -119,7 +115,7 @@ fun rememberTvFocusVisualState(
             isSelected -> selectedContentColor.copy(alpha = 0.84f)
             else -> defaultSecondaryContentColor
         },
-        animationSpec = tween(180),
+        animationSpec = tween(A2Motion.StandardMillis),
         label = "tvFocusSecondaryColor"
     )
     val accentColor by animateColorAsState(
@@ -129,14 +125,13 @@ fun rememberTvFocusVisualState(
             isSelected -> selectedAccentColor
             else -> Color.Transparent
         },
-        animationSpec = tween(180),
+        animationSpec = tween(A2Motion.StandardMillis),
         label = "tvFocusAccentColor"
     )
     val accentWidth by animateDpAsState(
         targetValue = when {
-            isFocusedAndSelected -> 12.dp
-            isFocused -> 10.dp
-            isSelected -> 5.dp
+            isFocusedAndSelected || isFocused -> 4.dp
+            isSelected -> 4.dp
             else -> 0.dp
         },
         animationSpec = animationSpec,
@@ -150,9 +145,9 @@ fun rememberTvFocusVisualState(
         backgroundColor = backgroundColor,
         borderColor = borderColor,
         glowColor = when {
-            isFocusedAndSelected -> selectedFocusedBorderColor.copy(alpha = 0.78f)
-            isFocused -> focusedBorderColor.copy(alpha = 0.72f)
-            isSelected -> selectedBorderColor.copy(alpha = 0.38f)
+            isFocusedAndSelected -> selectedFocusedBorderColor.copy(alpha = 0.14f)
+            isFocused -> focusedBorderColor.copy(alpha = 0.14f)
+            isSelected -> selectedBorderColor.copy(alpha = 0.18f)
             else -> Color.Transparent
         },
         contentColor = contentColor,
