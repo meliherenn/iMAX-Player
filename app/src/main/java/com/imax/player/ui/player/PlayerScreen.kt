@@ -1461,8 +1461,6 @@ private fun A2TouchPlaybackOverlay(
                             onClick = onGoLive,
                             tablet = isTablet
                         )
-                    } else if (isTablet) {
-                        Spacer(Modifier.weight(0.32f))
                     }
                 }
             }
